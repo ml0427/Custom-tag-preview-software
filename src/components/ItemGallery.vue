@@ -16,6 +16,7 @@ import { useGallerySelection } from '../composables/useGallerySelection';
 import { buildGalleryScrollContextKey, useGalleryViewState } from '../composables/useGalleryViewState';
 import { useGalleryPreviewResize } from '../composables/useGalleryPreviewResize';
 import { useGalleryDetails } from '../composables/useGalleryDetails';
+import { useRandomOpen } from '../composables/useRandomOpen';
 import { useItemTypes } from '../composables/useItemTypes';
 import { resolveEffectiveItemRuleSet } from '../utils/effectiveItemRules';
 import { formatSize } from '../utils/format';
@@ -306,6 +307,17 @@ const handleFileItemDblClick = async (item: FileItem) => {
     else await openSystemFile(item.path);
   }
 };
+
+const { isRandomOpening, openRandomItem } = useRandomOpen({
+  getItems: () => filteredFileItems.value.filter(item => (
+    itemByPath.value.get(pathKey(item.path))?.existsOnDisk !== false
+  )),
+  openItem: async item => {
+    selectPath(item.path);
+    await handleFileItemDblClick(item);
+  },
+  showToast,
+});
 
 const handleContextDetail = async (fileItem: FileItem) => {
   await openPreviewEditForFileItem(fileItem);
@@ -682,8 +694,10 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
           :sortDir="sortDir"
           :scrollStateKey="scrollContextKey"
           :initialScrollTop="initialScrollTop"
+          :isRandomOpening="isRandomOpening"
           @click="handleGalleryItemClick"
           @dblclick="handleFileItemDblClick"
+          @randomOpen="openRandomItem"
           @read="handleReadFileItem"
           @showDetails="openDetails"
           @detail="handleContextDetail"
@@ -706,8 +720,10 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
           :scrollStateKey="scrollContextKey"
           :initialScrollTop="initialScrollTop"
           :showOpenCount="frequentMode"
+          :isRandomOpening="isRandomOpening"
           @click="handleGalleryItemClick"
           @dblclick="handleFileItemDblClick"
+          @randomOpen="openRandomItem"
           @read="handleReadFileItem"
           @showDetails="openDetails"
           @detail="handleContextDetail"

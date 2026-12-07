@@ -20,11 +20,13 @@ const props = defineProps<{
   scrollStateKey?: string;
   initialScrollTop?: number;
   showOpenCount?: boolean;
+  isRandomOpening?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: 'click', item: FileItem, event: MouseEvent): void;
   (e: 'dblclick', item: FileItem): void;
+  (e: 'randomOpen'): void;
   (e: 'read', item: FileItem): void;
   (e: 'showDetails', item: FileItem): void;
   (e: 'detail', item: FileItem): void;
@@ -38,7 +40,9 @@ const emit = defineEmits<{
 
 const { itemTypes } = useItemTypes();
 const { show: showToast } = useToast();
-const { contextMenu, showContextMenu, hideContextMenu } = useContextMenu<FileItem>();
+const { contextMenuRef, contextMenu, showContextMenu, hideContextMenu } = useContextMenu<FileItem>();
+// 樣板的字串 ref 會在執行時綁定選單元素。
+void contextMenuRef;
 const {
   getDbItem,
   getIcon,
@@ -423,15 +427,17 @@ const startRenameCtx = () => {
   <Teleport to="body">
     <div
       v-if="contextMenu.visible"
+      ref="contextMenuRef"
       class="context-menu surface-popover"
       :style="{ top: contextMenu.y + 'px', left: contextMenu.x + 'px' }"
       @click.stop @contextmenu.prevent.stop
     >
       <button v-if="contextMenu.item?.isDir" class="ctx-item" @click="emit('dblclick', contextMenu.item!); hideContextMenu()">進入資料夾</button>
+      <button class="ctx-item" :disabled="isRandomOpening || !items.length" title="從目前顯示的檔案與資料夾中隨機開啟" @click="hideContextMenu(); emit('randomOpen')">隨機開啟一個項目</button>
       <button v-if="contextMenu.item && canRead(contextMenu.item)" class="ctx-item" @click="emit('read', contextMenu.item!); hideContextMenu()">開啟閱讀模式</button>
       <button class="ctx-item" @click="emit('showDetails', contextMenu.item!); hideContextMenu()">查看詳情</button>
       <div class="ctx-divider"></div>
-      <button class="ctx-item" @click="emit('detail', contextMenu.item!); hideContextMenu()">{{ contextMenu.item?.isDir ? '編輯標籤與備註…' : '編輯分類與標籤…' }}</button>
+      <button class="ctx-item" @click="emit('detail', contextMenu.item!); hideContextMenu()">{{ contextMenu.item?.isDir ? '編輯標籤與備註…' : '編輯標籤…' }}</button>
       <button class="ctx-item" @click="emit('metadataLookup', contextMenu.item!); hideContextMenu()">查詢網路標籤…</button>
       <button class="ctx-item" @click="applyRulesForItem(contextMenu.item!)">套用標籤規則</button>
       <button class="ctx-item" @click="emit('editRules', contextMenu.item!); hideContextMenu()">編輯標籤規則…</button>
@@ -508,6 +514,8 @@ const startRenameCtx = () => {
   z-index: 9999;
   padding: 5px;
   min-width: 190px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
 }
 .ctx-item {
   display: block;
@@ -524,6 +532,7 @@ const startRenameCtx = () => {
   transition: background 0.15s;
 }
 .ctx-item:hover { background: var(--bg-overlay-strong); }
+.ctx-item:disabled { opacity: 0.5; cursor: not-allowed; }
 .ctx-divider { height: 1px; background: var(--border-default); margin: 3px 4px; }
 .ctx-danger { color: var(--color-danger); }
 .ctx-danger:hover { background: var(--color-danger-bg-subtle); color: var(--color-danger); }

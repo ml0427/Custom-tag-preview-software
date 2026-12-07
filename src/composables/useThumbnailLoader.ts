@@ -3,6 +3,7 @@ import { convertFileSrc } from '@tauri-apps/api/core';
 import { api, type Item, type FileItem } from '../api';
 import { useItemTypes } from './useItemTypes';
 import { pathKey } from '../utils/pathKey';
+import { ITEM_CATEGORIES_ENABLED } from '../featureFlags';
 
 const ARCHIVE_EXTS = new Set(['zip', 'cbz', 'cbr', 'rar', '7z']);
 const PAGE_COUNT_ARCHIVE_EXTS = new Set(['zip', 'cbz']);
@@ -24,7 +25,7 @@ export function useThumbnailLoader() {
 
   const hasCategoryAssigned = (item: FileItem, itemByPath: Map<string, Item>): boolean => {
     const dbItem = getDbItem(item, itemByPath);
-    return !!dbItem?.category && dbItem.category !== 'default';
+    return hasUserCategory(dbItem);
   };
 
   const logThumbDebug = (event: string, payload: Record<string, unknown>) => {
@@ -130,7 +131,7 @@ export function useThumbnailLoader() {
   };
 
   const hasUserCategory = (dbItem: Item | null): boolean =>
-    !!dbItem?.category && dbItem.category !== 'default';
+    ITEM_CATEGORIES_ENABLED && !!dbItem?.category && dbItem.category !== 'default';
 
   const getIcon = (item: FileItem, itemByPath: Map<string, Item>): string => {
     const dbItem = getDbItem(item, itemByPath);
@@ -143,6 +144,7 @@ export function useThumbnailLoader() {
     const ext = item.extension?.toLowerCase() ?? '';
     const matched = getTypeByExtension(ext);
     if (matched) return matched.icon;
+    if (ARCHIVE_EXTS.has(ext)) return '📦';
     if (IMAGE_EXTS.has(ext)) return '🖼️';
     if (VIDEO_EXTS.has(ext)) return '🎬';
     if (ext === 'pdf') return '📄';

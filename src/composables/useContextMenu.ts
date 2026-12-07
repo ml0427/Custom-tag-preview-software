@@ -1,4 +1,4 @@
-import { ref, onMounted, onUnmounted } from 'vue';
+import { ref, nextTick, onMounted, onUnmounted } from 'vue';
 
 /**
  * 右鍵選單邏輯 Composable
@@ -6,6 +6,7 @@ import { ref, onMounted, onUnmounted } from 'vue';
  * 內建視窗邊界溢出保護與滾動時自動隱藏。
  */
 export function useContextMenu<T>() {
+  const contextMenuRef = ref<HTMLElement | null>(null);
   const contextMenu = ref<{
     visible: boolean;
     x: number;
@@ -50,6 +51,14 @@ export function useContextMenu<T>() {
       y: Math.max(0, y),
       item,
     };
+
+    // 選項數量會依項目不同而改變，顯示後用實際大小修正邊界。
+    nextTick(() => {
+      if (!contextMenu.value.visible || !contextMenuRef.value) return;
+      const { width, height } = contextMenuRef.value.getBoundingClientRect();
+      contextMenu.value.x = Math.max(0, Math.min(e.clientX, window.innerWidth - width - 8));
+      contextMenu.value.y = Math.max(0, Math.min(e.clientY, window.innerHeight - height - 8));
+    });
   };
 
   /**
@@ -59,21 +68,28 @@ export function useContextMenu<T>() {
     contextMenu.value.visible = false;
   };
 
+  const handleScroll = (event: Event) => {
+    // 小視窗中允許捲動選單本身，只有外部捲動才關閉。
+    if (event.target instanceof Node && contextMenuRef.value?.contains(event.target)) return;
+    hideContextMenu();
+  };
+
   // 全域點擊時自動隱藏選單
   // 滾動時也自動隱藏，避免選單漂浮在畫面上
   onMounted(() => {
     document.addEventListener('click', hideContextMenu);
-    document.addEventListener('scroll', hideContextMenu, { capture: true });
+    document.addEventListener('scroll', handleScroll, { capture: true });
     document.addEventListener('contextmenu', hideContextMenu);
   });
 
   onUnmounted(() => {
     document.removeEventListener('click', hideContextMenu);
-    document.removeEventListener('scroll', hideContextMenu, { capture: true });
+    document.removeEventListener('scroll', handleScroll, { capture: true });
     document.removeEventListener('contextmenu', hideContextMenu);
   });
 
   return {
+    contextMenuRef,
     contextMenu,
     showContextMenu,
     hideContextMenu,

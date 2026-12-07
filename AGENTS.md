@@ -9,22 +9,14 @@
 
 This project is indexed by GitNexus as **Custom-tag-preview-software** (3120 symbols, 5482 relationships, 268 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
 
-> If any GitNexus tool warns the index is stale, run `npx gitnexus analyze` in terminal first.
+## 依變更範圍使用
 
-## Always Do
-
-- **MUST run impact analysis before editing any symbol.** Before modifying a function, class, or method, run `gitnexus_impact({target: "symbolName", direction: "upstream"})` and report the blast radius (direct callers, affected processes, risk level) to the user.
-- **MUST run `gitnexus_detect_changes()` before committing** to verify your changes only affect expected symbols and execution flows.
-- **MUST warn the user** if impact analysis returns HIGH or CRITICAL risk before proceeding with edits.
-- When exploring unfamiliar code, use `gitnexus_query({query: "concept"})` to find execution flows instead of grepping. It returns process-grouped results ranked by relevance.
-- When you need full context on a specific symbol — callers, callees, which execution flows it participates in — use `gitnexus_context({name: "symbolName"})`.
-
-## Never Do
-
-- NEVER edit a function, class, or method without first running `gitnexus_impact` on it.
-- NEVER ignore HIGH or CRITICAL risk warnings from impact analysis.
-- NEVER rename symbols with find-and-replace — use `gitnexus_rename` which understands the call graph.
-- NEVER commit changes without running `gitnexus_detect_changes()` to check affected scope.
+- 涉及跨模組呼叫、公開介面、資料流或跨檔案重新命名時，使用 GitNexus 協助確認影響，並以目前原始碼核對。小型局部修改與單純查找可直接搜尋。
+- 只有本次分析確實需要最新圖譜時，才執行 `npx gitnexus analyze`。圖譜缺少或無法使用時，改查原始碼並說明實質限制；不要只為收尾或更新統計重建索引。
+- 提交前檢查實際 diff；涉及上述跨模組或介面範圍時，再使用 `gitnexus_detect_changes()` 檢查候選影響。
+- 跨檔案重新命名可使用 `gitnexus_rename` 協助協調引用，並核對產生的 diff；局部命名調整可直接修改與搜尋驗證。
+- HIGH／CRITICAL 圖譜結果需要核對實際相容性及後果，說明確認的風險；圖譜數量不等於損壞證明，也不自動新增批准關卡。需要新權限或重要決策時才詢問。
+- 完成任務範圍與相關驗證後停止；只有新變更、失敗或尚未釐清的具體風險，才擴大或重跑檢查。
 
 ## Resources
 

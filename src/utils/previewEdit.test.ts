@@ -28,7 +28,7 @@ describe('getPreviewEditCapabilities', () => {
       canEditName: true,
       canEditTags: true,
       canEditNote: false,
-      canEditCategory: true,
+      canEditCategory: false,
       canEditFolderRules: false,
       canEditCoverImages: true,
     });

@@ -1,4 +1,5 @@
 import { api, type Item, type ItemType, type TagRuleInput } from '../api';
+import { ITEM_CATEGORIES_ENABLED } from '../featureFlags';
 
 const parentPathOf = (path: string): string | null => {
   const separator = path.includes('\\') ? '\\' : '/';
@@ -37,8 +38,11 @@ export const resolveEffectiveItemRuleSet = async (
     return ruleSetForType(types, preset?.presetTypeId);
   }
 
+  // 類型功能暫停時，不讓舊 category 覆蓋資料夾預設標籤規則。
   const categoryName = category ?? item.category ?? 'default';
-  const categoryType = types.find(type => type.name === categoryName) ?? null;
+  const categoryType = ITEM_CATEGORIES_ENABLED
+    ? types.find(type => type.name === categoryName) ?? null
+    : null;
   if (categoryType?.tagRules.length) return categoryType;
 
   const parent = await findNearestTrackedParent(item.path);

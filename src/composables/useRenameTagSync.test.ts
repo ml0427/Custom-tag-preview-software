@@ -17,8 +17,8 @@ describe('rename tag confirmation', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     mocked.getItemTypes.mockResolvedValue([{ id: 4, name: 'comic', tagRules: rules } as ItemType]);
-    mocked.getItemByPath.mockResolvedValue(null);
-    mocked.getFolderRulePreset.mockResolvedValue(null);
+    mocked.getItemByPath.mockResolvedValue({ id: 2, itemType: 'folder' } as Item);
+    mocked.getFolderRulePreset.mockResolvedValue({ presetTypeId: 4 } as FolderRulePreset);
     mocked.syncRenamedItemTags.mockResolvedValue(changes);
   });
 

@@ -75,16 +75,17 @@ describe('useThumbnailLoader', () => {
     expect(item?.tags).toEqual([{ id: 7, name: 'Action', color: '#f0b229' }]);
   });
 
-  it('keeps category helpers consistent with the same normalized DB lookup', () => {
+  it('uses physical file types without legacy category labels, colors, or icons', () => {
     const loader = useThumbnailLoader();
     const itemByPath = new Map<string, Item>([
       [pathKey('C:/Library/book.zip'), dbItem('C:/Library/book.zip')],
     ]);
     const item = fileItem('C:\\Library\\book.zip');
 
-    expect(loader.hasCategoryAssigned(item, itemByPath)).toBe(true);
-    expect(loader.getItemType(item, itemByPath)).toBe('漫畫');
-    expect(loader.getTypeColor(item, itemByPath)).toBe('#f0b229');
+    expect(loader.hasCategoryAssigned(item, itemByPath)).toBe(false);
+    expect(loader.getItemType(item, itemByPath)).toBe('ZIP');
+    expect(loader.getTypeColor(item, itemByPath)).toBeNull();
+    expect(loader.getIcon(item, itemByPath)).toBe('📦');
   });
 
   it('adds a stable cache-busting query to comic-cache thumbnail urls', () => {

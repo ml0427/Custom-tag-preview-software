@@ -1,4 +1,5 @@
 import type { Item } from '../api';
+import { ITEM_CATEGORIES_ENABLED } from '../featureFlags';
 
 export interface PreviewEditCapabilities {
   canEditName: boolean;
@@ -15,7 +16,7 @@ export function getPreviewEditCapabilities(item: Item): PreviewEditCapabilities 
     canEditName: true,
     canEditTags: true,
     canEditNote: isFolder,
-    canEditCategory: !isFolder,
+    canEditCategory: ITEM_CATEGORIES_ENABLED && !isFolder,
     canEditFolderRules: isFolder,
     canEditCoverImages: !isFolder,
   };

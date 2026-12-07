@@ -1,5 +1,6 @@
 import { ref, shallowReadonly } from 'vue';
 import { api, type ItemType } from '../api';
+import { ITEM_CATEGORIES_ENABLED } from '../featureFlags';
 
 const itemTypes = ref<ItemType[]>([]);
 let loaded = false;
@@ -29,7 +30,8 @@ export function useItemTypes() {
     };
 
     const getTypeByExtension = (ext: string | null | undefined): ItemType | null => {
-        if (!ext) return null;
+        // 規則集的副檔名用於套用範圍，暫不再拿來決定檔案類型與圖示。
+        if (!ITEM_CATEGORIES_ENABLED || !ext) return null;
         const lower = ext.toLowerCase();
         return itemTypes.value.find(t => t.extensions.includes(lower)) ?? null;
     };

@@ -5,6 +5,7 @@ import { useItemTypes } from '../composables/useItemTypes';
 import { useToast } from '../composables/useToast';
 import DetailFormLayout from './DetailFormLayout.vue';
 import { openFileAndRecord } from '../utils/openTracking';
+import { ITEM_CATEGORIES_ENABLED } from '../featureFlags';
 
 const props = defineProps<{
   item: Item | null;
@@ -26,7 +27,7 @@ watch(() => props.item, (item) => {
 }, { immediate: true });
 
 const saveCategory = async () => {
-  if (!props.item || isSaving.value) return;
+  if (!ITEM_CATEGORIES_ENABLED || !props.item || isSaving.value) return;
   isSaving.value = true;
   try {
     await api.setItemCategory(props.item.id, editType.value);
@@ -53,7 +54,7 @@ const openItem = async () => {
 
 <template>
   <DetailFormLayout
-    v-if="item"
+    v-if="item && ITEM_CATEGORIES_ENABLED"
     class="workbench-modal"
     :title="item.name"
     :subtitle="item.path"

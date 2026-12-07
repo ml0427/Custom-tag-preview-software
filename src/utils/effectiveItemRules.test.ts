@@ -13,9 +13,12 @@ const file = { id: 10, itemType: 'file', path: 'C:/Library/book.zip', category: 
 describe('rule settings destination', () => {
   beforeEach(() => { vi.resetAllMocks(); });
 
-  it('opens the file category when it has rules, without looking up a parent', async () => {
-    expect(await resolveEffectiveItemRuleSet(file, [comic, novel])).toBe(comic);
-    expect(apiMock.getItemByPath).not.toHaveBeenCalled();
+  it('ignores legacy file categories and opens the parent preset instead', async () => {
+    apiMock.getItemByPath.mockResolvedValue({ id: 20, itemType: 'folder' } as Item);
+    apiMock.getFolderRulePreset.mockResolvedValue({ presetTypeId: novel.id } as FolderRulePreset);
+    expect(await resolveEffectiveItemRuleSet(file, [comic, novel], 'comic')).toBe(novel);
+    expect(apiMock.getItemByPath).toHaveBeenCalledWith('C:/Library');
+    expect(await resolveEffectiveItemRules(file, [comic, novel])).toEqual(novel.tagRules);
   });
 
   it('opens inherited rules when the file category has none, matching rule application', async () => {
@@ -32,10 +35,17 @@ describe('rule settings destination', () => {
     expect(apiMock.getItemByPath).not.toHaveBeenCalled();
   });
 
-  it('lets an empty assigned rule set be edited while applying zero rules', async () => {
-    const emptyComic = { ...comic, tagRules: [] };
+  it('returns no rules for a legacy category without a parent preset', async () => {
     apiMock.getItemByPath.mockResolvedValue(null);
-    expect(await resolveEffectiveItemRuleSet(file, [emptyComic])).toBe(emptyComic);
-    expect(await resolveEffectiveItemRules(file, [emptyComic])).toEqual([]);
+    expect(await resolveEffectiveItemRuleSet(file, [comic])).toBeNull();
+    expect(await resolveEffectiveItemRules(file, [comic])).toEqual([]);
+  });
+
+  it('lets an empty folder preset be edited while applying zero rules', async () => {
+    const emptyComic = { ...comic, tagRules: [] };
+    apiMock.getFolderRulePreset.mockResolvedValue({ presetTypeId: comic.id } as FolderRulePreset);
+    const folder: Item = { ...file, itemType: 'folder' };
+    expect(await resolveEffectiveItemRuleSet(folder, [emptyComic])).toBe(emptyComic);
+    expect(await resolveEffectiveItemRules(folder, [emptyComic])).toEqual([]);
   });
 });

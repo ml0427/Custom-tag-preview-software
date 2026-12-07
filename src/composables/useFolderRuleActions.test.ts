@@ -151,7 +151,7 @@ describe('useFolderRuleActions', () => {
     expect(showToast).toHaveBeenCalledWith('此項目沒有可套用的標籤規則集', 'info');
   });
 
-  it('keeps a file category rule ahead of any parent preset', async () => {
+  it('uses the parent preset even when a file has a legacy category', async () => {
     const zipItem = item({
       id: 20,
       path: 'C:/Library/book.zip',
@@ -161,19 +161,23 @@ describe('useFolderRuleActions', () => {
     });
     const items = new Map<string, Item>([[pathKey(zipItem.path), zipItem]]);
     const comicType = itemType({ id: 7, name: 'comic', tagRules });
+    const parentRules: TagRuleInput[] = [{ name: 'parent', matchType: 'contains', pattern: 'book', tagName: '收藏' }];
+    const parentType = itemType({ id: 8, name: 'library', tagRules: parentRules });
+    apiMock.getItemByPath.mockResolvedValueOnce(item({ id: 10, path: 'C:/Library' }));
+    apiMock.getFolderRulePreset.mockResolvedValueOnce(folderPreset({ folderItemId: 10, presetTypeId: 8 }));
 
     const { applyRulesForItem } = useFolderRuleActions(
       () => items,
-      () => [comicType],
+      () => [comicType, parentType],
       vi.fn(),
       vi.fn(),
     );
 
     await applyRulesForItem(fileItem({ path: 'C:/Library/book.zip' }));
 
-    expect(apiMock.getItemByPath).not.toHaveBeenCalled();
-    expect(apiMock.getFolderRulePreset).not.toHaveBeenCalled();
-    expect(apiMock.applyRulesToItem).toHaveBeenCalledWith(20, tagRules);
+    expect(apiMock.getItemByPath).toHaveBeenCalledWith('C:/Library');
+    expect(apiMock.getFolderRulePreset).toHaveBeenCalledWith(10);
+    expect(apiMock.applyRulesToItem).toHaveBeenCalledWith(20, parentRules);
   });
 
   it('uses a folder own preset without looking up a parent', async () => {
