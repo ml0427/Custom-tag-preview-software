@@ -169,6 +169,14 @@ describe('computeExternalChanges', () => {
 });
 
 describe('getDistinctModifiedDirectories', () => {
+  it('matches whole path segments and retains the last spelling of duplicate directories', () => {
+    const paths = ['C:/Art/Sub/Deep/a.zip', 'C:/Artist/b.zip', 'C:/Art/c.zip', 'c:\\ART\\d.zip'];
+    const changes = paths.map(path => ({
+      kind: 'modified', path, name: '', itemType: 'file', message: '',
+    } as const));
+    expect(getDistinctModifiedDirectories(changes)).toEqual(['c:\\ART', 'C:/Artist']);
+  });
+
   it('deduplicates directories and removes descendants covered by an ancestor scan', () => {
     const changes = [
       { kind: 'modified', path: 'C:/Library/Series/one.zip', name: 'one.zip', itemType: 'file', message: '' },

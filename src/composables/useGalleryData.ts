@@ -36,6 +36,7 @@ interface FileItemsResult {
 }
 
 const EXTERNAL_CHANGE_CONCURRENCY = 4;
+const nameCollator = new Intl.Collator('zh-TW', { sensitivity: 'base' });
 
 const searchableName = (name: string, isDir: boolean, query: string): string => {
   if (isDir || query.includes('.')) return name;
@@ -66,8 +67,12 @@ export function useGalleryData(
 
   const itemByPath = computed(() => {
     const hasTagFilter = selectedTagId() != null;
-    const dbItems = hasTagFilter ? itemsData.value : [...itemsData.value, ...externalChangeItemsData.value];
-    return new Map(dbItems.map(i => [pathKey(i.path), i]));
+    const index = new Map<string, Item>();
+    for (const item of itemsData.value) index.set(pathKey(item.path), item);
+    if (!hasTagFilter) {
+      for (const item of externalChangeItemsData.value) index.set(pathKey(item.path), item);
+    }
+    return index;
   });
 
   const filteredFileItems = computed(() => {
@@ -91,9 +96,9 @@ export function useGalleryData(
     // before pagination. Preserve that page order exactly.
     if (sTagId != null) return base;
 
-    let items = [...base];
     const q = gallerySearch().trim().toLowerCase();
-    if (q && sTagId == null) {
+    let items = base;
+    if (q) {
       // Filesystem mode keeps the real directory listing, but lets database
       // metadata make an otherwise unsearchable placeholder visible.
       items = items.filter(fileItem => {
@@ -109,24 +114,24 @@ export function useGalleryData(
     }
 
     if (frequentMode()) {
-      items = items
-        .filter(item => (itemByPath.value.get(pathKey(item.path))?.openCount ?? 0) > 0)
-        .sort((a, b) => {
-          const aCount = itemByPath.value.get(pathKey(a.path))?.openCount ?? 0;
-          const bCount = itemByPath.value.get(pathKey(b.path))?.openCount ?? 0;
-          if (aCount !== bCount) return bCount - aCount;
-          return (a.name || '').localeCompare(b.name || '', 'zh-TW', { sensitivity: 'base' });
-        });
-      return items;
+      const frequent: { item: FileItem; count: number }[] = [];
+      for (const item of items) {
+        const count = itemByPath.value.get(pathKey(item.path))?.openCount ?? 0;
+        if (count > 0) frequent.push({ item, count });
+      }
+      frequent.sort((a, b) => b.count - a.count ||
+        nameCollator.compare(a.item.name || '', b.item.name || ''));
+      return frequent.map(entry => entry.item);
     }
 
     // Filesystem mode still sorts the current directory listing locally.
     const by = sortBy();
     const dir = sortDir();
+    if (items === base) items = [...base];
     items.sort((a, b) => {
       let cmp = 0;
       if (by === 'name') {
-        cmp = (a.name || '').localeCompare(b.name || '', 'zh-TW', { sensitivity: 'base' });
+        cmp = nameCollator.compare(a.name || '', b.name || '');
       } else if (by === 'size') {
         cmp = (a.fileSize ?? 0) - (b.fileSize ?? 0);
       } else if (by === 'date') {

@@ -26,12 +26,6 @@ const parentDir = (path: string): string => {
   return idx > 0 ? normalized.slice(0, idx) : normalized;
 };
 
-const isSameOrDescendantPath = (candidate: string, ancestor: string): boolean => {
-  const candidateKey = pathKey(candidate);
-  const ancestorKey = pathKey(ancestor);
-  return candidateKey === ancestorKey || candidateKey.startsWith(`${ancestorKey}\\`);
-};
-
 export const getDistinctModifiedDirectories = (changes: readonly ExternalChange[]): string[] => {
   const directories = new Map<string, string>();
   for (const change of changes) {
@@ -40,11 +34,16 @@ export const getDistinctModifiedDirectories = (changes: readonly ExternalChange[
     if (directory) directories.set(pathKey(directory), directory);
   }
 
-  return [...directories.values()]
-    .sort((a, b) => pathKey(a).length - pathKey(b).length || pathKey(a).localeCompare(pathKey(b)))
-    .filter((directory, index, all) => (
-      !all.slice(0, index).some(ancestor => isSameOrDescendantPath(directory, ancestor))
-    ));
+  // Every ancestor is a shorter key ending at a path separator.
+  return [...directories.entries()]
+    .filter(([key]) => {
+      for (let i = key.indexOf('\\'); i !== -1; i = key.indexOf('\\', i + 1)) {
+        if (directories.has(key.slice(0, i))) return false;
+      }
+      return true;
+    })
+    .sort(([a], [b]) => a.length - b.length || a.localeCompare(b))
+    .map(([, directory]) => directory);
 };
 
 const DB_PAGE_SIZE = 1000;

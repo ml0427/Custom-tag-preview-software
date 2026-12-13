@@ -64,6 +64,22 @@ const item = (overrides: Partial<Item>): Item => ({
 });
 
 describe('useGalleryData', () => {
+  it('preserves Taiwanese name ordering, stable ties and the original directory listing', () => {
+    const frequent = ref(false);
+    const gallery = useGalleryData(() => 'C:/Library', () => null, () => '', () => 'name', () => 'asc', () => frequent.value);
+    const names = ['貓.zip', 'b.zip', 'A.zip', 'a.zip', '山.zip'];
+    const files = names.map(name => file(name, 1, ''));
+    gallery.fileItems.value = files;
+    gallery.itemsData.value = files.map(({ path }) => item({ path, openCount: 2 }));
+    const expected = [...names].sort((a, b) => a.localeCompare(b, 'zh-TW', { sensitivity: 'base' }));
+    expect(gallery.filteredFileItems.value.map(f => f.name)).toEqual(expected);
+    frequent.value = true;
+    expect(gallery.filteredFileItems.value.map(f => f.name)).toEqual(expected);
+    gallery.itemsData.value[0].openCount = 3;
+    expect(gallery.filteredFileItems.value[0].name).toBe('貓.zip');
+    expect(gallery.fileItems.value.map(f => f.name)).toEqual(names);
+  });
+
   beforeEach(() => {
     vi.resetAllMocks();
   });
