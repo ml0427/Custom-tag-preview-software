@@ -12,6 +12,7 @@ const props = defineProps<{ selectedPath: string | null }>();
 const emit = defineEmits<{
   (e: 'select', path: string | null): void;
   (e: 'folderCreated'): void;
+  (e: 'sourcesChanged'): void;
   (e: 'editRules', ruleName?: string): void;
 }>();
 
@@ -338,11 +339,13 @@ const openInExplorerFromCtx = async () => {
 };
 
 const loadDbFolders = async () => {
-  const [page, presets] = await Promise.all([
-    api.getItems(0, 9999, undefined, undefined, undefined, undefined, 'folder'),
-    api.getFolderRulePresets(),
-  ]);
-  dbFolders.value = page.content;
+  const fetchPage = (page: number) => api.getItems(page, 1000, undefined, undefined, undefined, undefined, 'folder');
+  const [first, presets] = await Promise.all([fetchPage(0), api.getFolderRulePresets()]);
+  const folders = [...first.content];
+  for (let page = 1; page < first.totalPages; page++) {
+    folders.push(...(await fetchPage(page)).content);
+  }
+  dbFolders.value = folders;
   folderRulePresets.value = presets;
 };
 
@@ -356,17 +359,20 @@ const {
   handleRemoveSource,
 } = useSources({
   selectedPath: () => props.selectedPath,
+  onChanged: () => emit('sourcesChanged'),
   select: path => emit('select', path),
   showToast,
   confirmDialog,
 });
+
+defineExpose({ handleAddSource });
 
 const initWorkspace = async () => {
   await Promise.all([loadSources(), loadDbFolders()]);
 };
 
 onMounted(() => {
-  initWorkspace();
+  initWorkspace().catch(error => showToast('讀取工作目錄失敗：' + String(error), 'error'));
   loadItemTypes();
   document.addEventListener('click', closeCtxMenu);
   document.addEventListener('scroll', closeCtxMenu, { capture: true });
@@ -563,7 +569,7 @@ onMounted(() => {
   border: 1px solid var(--accent-border);
   border-radius: var(--radius-pill);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .panel-footer {

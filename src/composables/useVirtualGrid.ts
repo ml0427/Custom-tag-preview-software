@@ -1,3 +1,4 @@
+import type { Density } from './useGalleryViewState';
 import { computed, onMounted, onUnmounted, ref, type Ref } from 'vue';
 
 export interface VirtualGridRange {
@@ -13,26 +14,28 @@ export interface VirtualGridRange {
 export interface VirtualGridOptions {
   gap?: number;
   overscanRows?: number;
-  minRowHeight?: number;
+  coverSize?: () => number;
+  infoHeight?: () => number;
+  paddingInline?: number;
 }
 
 /** Height reserved below the 3:4 cover for the compact card metadata. */
 export const DEFAULT_GRID_INFO_HEIGHT = 74;
 
-export const getEvenColumnCount = (containerWidth: number): number => {
-  if (!Number.isFinite(containerWidth) || containerWidth < 1) return 2;
-  if (containerWidth >= 1954) return 12;
-  if (containerWidth >= 1626) return 10;
-  if (containerWidth >= 1298) return 8;
-  if (containerWidth >= 970) return 6;
-  if (containerWidth >= 642) return 4;
-  return 2;
-};
+export const gridInfoHeight = (mode: Density) =>
+  mode === 'cover' ? 0 : mode === 'organize' ? 120 : DEFAULT_GRID_INFO_HEIGHT;
 
-export const getEstimatedRowHeight = (containerWidth: number, columnCount: number, gap = 14): number => {
+export function getEvenColumnCount(width: number, target = 150, gap = 14): number {
+  if (!Number.isFinite(width) || width < 1 || !Number.isFinite(target) || target < 1) return 2;
+  return Math.min(24, Math.max(2, 2 * Math.floor((width + gap) / (2 * (target + gap)))));
+}
+
+export const getEstimatedRowHeight = (
+  containerWidth: number, columnCount: number, gap = 14, infoHeight = DEFAULT_GRID_INFO_HEIGHT,
+): number => {
+  if (containerWidth <= 0) return 220;
   const cardWidth = Math.max(1, (containerWidth - gap * (columnCount - 1)) / columnCount);
-  // ThumbnailCard keeps a 3:4 cover and a compact fixed-height information block.
-  return Math.max(220, Math.ceil(cardWidth * 4 / 3 + DEFAULT_GRID_INFO_HEIGHT + gap));
+  return Math.ceil(cardWidth * 4 / 3 + infoHeight + gap);
 };
 
 export const getVirtualGridRange = (
@@ -84,18 +87,19 @@ export function useVirtualGrid<T>(
 ) {
   const gap = options.gap ?? 14;
   const overscanRows = options.overscanRows ?? 2;
-  const minRowHeight = options.minRowHeight ?? 220;
   const containerWidth = ref(0);
   const viewportHeight = ref(0);
   const scrollTop = ref(0);
-  const measuredRowHeight = ref<number | null>(null);
-  const columnCount = computed(() => getEvenColumnCount(containerWidth.value));
-  const rowHeight = computed(() => measuredRowHeight.value
-    ?? getEstimatedRowHeight(containerWidth.value, columnCount.value, gap));
+  const columnCount = computed(() => getEvenColumnCount(containerWidth.value, options.coverSize?.(), gap));
+  // Cards have a fixed aspect ratio and fixed metadata area. Observing the row
+  // itself would feed its old CSS height back into the new density calculation.
+  const rowHeight = computed(() => getEstimatedRowHeight(
+    containerWidth.value, columnCount.value, gap, options.infoHeight?.(),
+  ));
   const range = computed(() => getVirtualGridRange(
     items.value.length,
     columnCount.value,
-    Math.max(minRowHeight, rowHeight.value),
+    rowHeight.value,
     scrollTop.value,
     viewportHeight.value,
     overscanRows,
@@ -103,12 +107,11 @@ export function useVirtualGrid<T>(
   const visibleItems = computed(() => items.value.slice(range.value.startIndex, range.value.endIndex));
 
   let containerResizeObserver: ResizeObserver | null = null;
-  let rowResizeObserver: ResizeObserver | null = null;
-  let observedRowElement: Element | null = null;
 
   const updateContainerMetrics = (element: HTMLElement | null = containerRef.value) => {
     if (!element) return;
-    containerWidth.value = element.clientWidth;
+    if (!element.clientWidth) return;
+    containerWidth.value = element.clientWidth - (options.paddingInline ?? 0);
     viewportHeight.value = element.clientHeight;
   };
 
@@ -116,41 +119,18 @@ export function useVirtualGrid<T>(
     scrollTop.value = Number.isFinite(nextScrollTop) && nextScrollTop > 0 ? nextScrollTop : 0;
   };
 
-  const observeRowElement = (element: Element | null) => {
-    if (!element || element === observedRowElement || typeof ResizeObserver === 'undefined') return;
-    rowResizeObserver?.disconnect();
-    observedRowElement = element;
-    rowResizeObserver = new ResizeObserver(entries => {
-      const height = entries[0]?.contentRect.height ?? 0;
-      if (height > 0) measuredRowHeight.value = Math.max(minRowHeight, Math.ceil(height + gap));
-    });
-    rowResizeObserver.observe(element);
-  };
-
-  const resetMeasuredRowHeight = () => {
-    measuredRowHeight.value = null;
-  };
-
   onMounted(() => {
     const element = containerRef.value;
     if (!element) return;
     updateContainerMetrics(element);
     if (typeof ResizeObserver !== 'undefined') {
-      containerResizeObserver = new ResizeObserver(() => {
-        const previousWidth = containerWidth.value;
-        updateContainerMetrics(element);
-        if (previousWidth !== containerWidth.value) resetMeasuredRowHeight();
-      });
+      containerResizeObserver = new ResizeObserver(() => updateContainerMetrics(element));
       containerResizeObserver.observe(element);
     }
   });
 
   onUnmounted(() => {
     containerResizeObserver?.disconnect();
-    rowResizeObserver?.disconnect();
-    containerResizeObserver = null;
-    rowResizeObserver = null;
-    observedRowElement = null;
   });
 
   return {
@@ -164,7 +144,5 @@ export function useVirtualGrid<T>(
     bottomSpacerHeight: computed(() => range.value.bottomSpacerHeight),
     setScrollTop,
     updateContainerMetrics,
-    observeRowElement,
-    resetMeasuredRowHeight,
   };
 }

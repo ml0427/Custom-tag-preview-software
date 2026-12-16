@@ -228,11 +228,15 @@ export const api = {
         includeMissing = false,
         search?: string,
         frequentOnly?: boolean,
+        anyTagIds?: number[],
+        excludeTagIds?: number[],
     ): Promise<Page<Item>> {
         return await invoke<Page<Item>>('get_items', {
             page,
             size,
             tagIds,
+            ...(anyTagIds?.length ? { anyTagIds } : {}),
+            ...(excludeTagIds?.length ? { excludeTagIds } : {}),
             sortBy,
             sortDir,
             sourcePath,
@@ -249,6 +253,10 @@ export const api = {
 
     async getItemByPath(path: string): Promise<Item | null> {
         return await invoke<Item | null>('get_item_by_path', { path });
+    },
+
+    async setItemsTag(itemIds: number[], tagId: number, add: boolean): Promise<number> {
+        return await invoke<number>('set_items_tag', { itemIds, tagId, add });
     },
 
     async tagItem(itemId: number, tagId: number): Promise<void> {

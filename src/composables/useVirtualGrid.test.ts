@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_GRID_INFO_HEIGHT,
+  gridInfoHeight,
   getEvenColumnCount,
   getEstimatedRowHeight,
   getVirtualGridRange,
@@ -8,8 +9,23 @@ import {
 
 describe('useVirtualGrid helpers', () => {
   it('keeps responsive column counts even and aligned with the grid breakpoints', () => {
-    expect([0, 641, 642, 969, 970, 1298, 1626, 1954].map(getEvenColumnCount))
+    expect([0, 641, 642, 969, 970, 1298, 1626, 1954].map(width => getEvenColumnCount(width)))
       .toEqual([2, 2, 4, 4, 6, 8, 10, 12]);
+  });
+
+  it('adapts the column count and pitch to the actual cover controls', () => {
+    const counts = [100, 150, 300].map(size => getEvenColumnCount(1324, size));
+    expect(counts).toEqual([10, 8, 4]);
+    for (let width = 280; width <= 4000; width += 7) {
+      for (let size = 100; size <= 300; size += 10) {
+        const columns = getEvenColumnCount(width, size);
+        if (columns < 2 || columns % 2 !== 0) throw new Error('Unexpected column count');
+      }
+    }
+    const cover = getEstimatedRowHeight(1324, 10, 14, gridInfoHeight('cover'));
+    expect(cover).toBeLessThan(220);
+    expect(getEstimatedRowHeight(1324, 10, 14, gridInfoHeight('organize'))).toBe(cover + 120);
+    expect(gridInfoHeight('standard')).toBe(DEFAULT_GRID_INFO_HEIGHT);
   });
 
   it('renders a bounded overscanned window for a 10,000 item collection', () => {

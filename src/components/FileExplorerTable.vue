@@ -16,7 +16,8 @@ const props = defineProps<{
   items: FileItem[];
   itemByPath: Map<string, Item>;
   selectedItemPath: string | null;
-  selectedPaths?: string[];
+  selectedPaths: string[];
+  frequentMode?: boolean;
   searchQuery?: string;
   sortBy: 'name' | 'size' | 'date';
   sortDir: 'asc' | 'desc';
@@ -34,6 +35,7 @@ const emit = defineEmits<{
   (e: 'detail', item: FileItem): void;
   (e: 'rename', item: FileItem, newName: string): void;
   (e: 'delete', item: FileItem): void;
+  (e: 'deleteSelection'): void;
   (e: 'sort', col: 'name' | 'size' | 'date'): void;
   (e: 'metadataLookup', item: FileItem): void;
   (e: 'editRules', item: FileItem): void;
@@ -99,19 +101,9 @@ watch(() => props.selectedItemPath, () => {
   nextTick(() => scrollToIndex(idx));
 });
 
-const sortedItems = computed(() => {
-  return [...props.items].sort((a, b) => {
-    let cmp = 0;
-    if (props.sortBy === 'name') {
-      cmp = (a.name || '').localeCompare(b.name || '', 'zh-TW', { sensitivity: 'base' });
-    } else if (props.sortBy === 'size') {
-      cmp = (a.fileSize ?? 0) - (b.fileSize ?? 0);
-    } else if (props.sortBy === 'date') {
-      cmp = (a.modifiedTime ?? '').localeCompare(b.modifiedTime ?? '');
-    }
-    return props.sortDir === 'asc' ? cmp : -cmp;
-  });
-});
+// The gallery already orders this result. Re-sorting locally would break
+// frequent mode, cross-page ordering and the Shift range anchor.
+const sortedItems = computed(() => props.items);
 
 const {
   outerRef,
@@ -159,32 +151,33 @@ const currentIndex = computed(() => {
   return sortedItems.value.findIndex(i => i.path === props.selectedItemPath);
 });
 
-const navigateTo = (idx: number) => {
+const navigateTo = (idx: number, shiftKey: boolean) => {
   const item = sortedItems.value[idx];
   if (!item) return;
-  emit('click', item, new MouseEvent('click'));
+  emit('click', item, new MouseEvent('click', { shiftKey }));
   nextTick(() => scrollToIndex(idx));
 };
 
 const handleKeydown = (e: KeyboardEvent) => {
-  if (editingPath.value) return;
+  if (editingPath.value || (e.target as Element)?.closest('button, input, select, textarea')) return;
   const len = sortedItems.value.length;
   if (!len) return;
 
   if (e.key === 'ArrowDown') {
     e.preventDefault();
-    navigateTo(Math.min(currentIndex.value + 1, len - 1));
+    navigateTo(Math.min(currentIndex.value + 1, len - 1), e.shiftKey);
   } else if (e.key === 'ArrowUp') {
     e.preventDefault();
-    navigateTo(Math.max(currentIndex.value - 1, 0));
+    navigateTo(Math.max(currentIndex.value - 1, 0), e.shiftKey);
   } else if (e.key === 'Enter') {
     e.preventDefault();
     const item = sortedItems.value[currentIndex.value];
     if (item) emit('dblclick', item);
-  } else if (e.key === 'Delete') {
+  } else if (e.key === 'Delete' && !e.repeat) {
     e.preventDefault();
     const item = sortedItems.value[currentIndex.value];
-    if (item) emit('delete', item);
+    if (props.selectedPaths.length > 1) emit('deleteSelection');
+    else if (item) emit('delete', item);
   } else if (e.key === 'F2') {
     e.preventDefault();
     const item = sortedItems.value[currentIndex.value];
@@ -301,8 +294,8 @@ const getItemTags = (item: FileItem) => {
   return getDbItem(item, props.itemByPath)?.tags ?? [];
 };
 
-const selectedSet = computed(() => new Set(props.selectedPaths ?? []));
-const isSelected = (item: FileItem): boolean => selectedSet.value.has(item.path) || item.path === props.selectedItemPath;
+const selectedSet = computed(() => new Set(props.selectedPaths));
+const isSelected = (item: FileItem): boolean => selectedSet.value.has(item.path);
 const canRead = (item: FileItem): boolean => isReadableFileItem(item, getDbItem(item, props.itemByPath));
 
 const highlightText = (text: string | null | undefined): string => {
@@ -315,7 +308,7 @@ const highlightText = (text: string | null | undefined): string => {
 
 
 const sortIcon = (col: string) => {
-  if (props.sortBy !== col) return '';
+  if (props.frequentMode || props.sortBy !== col) return '';
   return props.sortDir === 'asc' ? '↑' : '↓';
 };
 
@@ -364,7 +357,8 @@ void colPickerRef;
         <tr
           v-for="item in visibleItems"
           :key="item.path"
-          :class="{ selected: isSelected(item) }"
+          :class="{ selected: isSelected(item), current: item.path === selectedItemPath }"
+          :aria-selected="isSelected(item)"
           @click="emit('click', item, $event)"
           @dblclick="emit('dblclick', item)"
           @contextmenu.prevent="showContextMenu($event, item)"
@@ -401,8 +395,12 @@ void colPickerRef;
                 :title="item.path"
                 v-html="highlightText(item.name)"
               ></span>
-              <span v-if="editingPath !== item.path && item.extension" class="file-meta">
-                {{ item.extension.toUpperCase() }}
+              <span v-if="editingPath !== item.path" class="file-meta">
+                <span v-if="item.extension" class="file-extension">{{ item.extension.toUpperCase() }}</span>
+                <span class="compact-meta" :title="item.modifiedTime ?? ''">
+                  {{ [visibleCols.has('size') && item.fileSize ? formatSize(item.fileSize) : '',
+                    visibleCols.has('date') ? item.modifiedTime?.slice(0, 10) : ''].filter(Boolean).join(' · ') }}
+                </span>
               </span>
             </div>
           </td>
@@ -426,7 +424,7 @@ void colPickerRef;
           <td v-if="visibleCols.has('size')" class="col-size">{{ item.fileSize ? formatSize(item.fileSize) : '—' }}</td>
 
           <!-- Date -->
-          <td v-if="visibleCols.has('date')" class="col-date">{{ item.modifiedTime ?? '' }}</td>
+          <td v-if="visibleCols.has('date')" class="col-date" :title="item.modifiedTime ?? ''">{{ item.modifiedTime ?? '' }}</td>
 
           <!-- Settings spacer -->
           <td class="col-settings row-actions">
@@ -510,7 +508,7 @@ void colPickerRef;
   height: 40px;
   padding: 0 12px;
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--content-muted);
   text-transform: uppercase;
@@ -546,7 +544,7 @@ void colPickerRef;
   border-radius: 6px;
   background: var(--bg-overlay-soft);
   color: var(--text-secondary);
-  font-size: 0.74rem;
+  font-size: max(12px, 0.78rem);
   line-height: 1;
   cursor: pointer;
   opacity: 0;
@@ -582,15 +580,16 @@ tr:hover .row-details-btn {
 .comic-table tr:hover { background: var(--surface-hover); }
 .comic-table tr.selected { background: var(--accent-bg-subtle) !important; }
 .spacer-row td { padding: 0; border: none; }
+.vscroll-outer:focus-visible tr.current { outline: 2px dashed var(--accent); outline-offset: -2px; }
 .comic-table tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 
 /* Column widths */
-.col-thumb    { width: 5%; min-width: 52px; padding: 7px; }
-.col-name     { width: 38%; }
+.col-thumb    { width: 56px; min-width: 52px; padding: 7px; }
+.col-name     { width: auto; }
 .col-tags     { width: 22%; }
-.col-size     { width: 10%; min-width: 64px; text-align: right; font-family: var(--font-mono); font-size: 11px; color: var(--text-tertiary); }
-.col-date     { width: 15%; min-width: 100px; font-family: var(--font-mono); font-size: 11px; color: var(--text-tertiary); }
-.col-settings { width: 5%; min-width: 36px; text-align: center; position: relative; padding: 4px; }
+.col-size     { width: 88px; min-width: 64px; text-align: right; font-family: var(--font-mono); font-size: 11px; color: var(--text-tertiary); }
+.col-date     { width: 144px; min-width: 100px; font-family: var(--font-mono); font-size: 11px; color: var(--text-tertiary); }
+.col-settings { width: 64px; min-width: 56px; text-align: center; position: relative; padding: 4px; }
 
 .col-settings-btn {
   background: transparent;
@@ -637,6 +636,22 @@ tr:hover .row-details-btn {
 .col-picker-popup label:hover { background: var(--bg-overlay-soft); }
 .col-picker-popup input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
 
+@container gallery (max-width: 680px) {
+  .comic-table td, .comic-table th { padding-inline: 5px; }
+  .col-date { width: 94px; }
+  .col-settings { width: 55px; }
+  .col-thumb { width: 42px; }
+  .col-size { width: 72px; }
+  .col-tags { width: 17%; }
+}
+.compact-meta { display: none; }
+@container gallery (max-width: 540px) {
+  .col-date, .col-size, .file-extension { display: none; }
+  .compact-meta { display: inline; }
+  .col-tags { width: 24%; }
+  .tag-chips .mini-tag { max-width: 100%; text-overflow: ellipsis; overflow: hidden; display: block; padding-inline: 4px; }
+}
+
 /* Thumbnail */
 .thumb-wrap {
   width: 30px;
@@ -661,7 +676,8 @@ tr:hover .row-details-btn {
 .name-cell {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
+  max-height: 40px;
   overflow: hidden;
 }
 .file-title {
@@ -675,7 +691,8 @@ tr:hover .row-details-btn {
 .file-meta {
   font-family: var(--font-mono);
   font-size: 11px;
-  color: var(--text-tertiary);
+  line-height: 1.2;
+  color: var(--content-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -686,7 +703,7 @@ tr:hover .row-details-btn {
 
 .mini-tag {
   font-family: var(--font-jp);
-  font-size: 10px;
+  font-size: 12px;
   padding: 2px 7px;
   border-radius: var(--radius-sm);
   display: inline-flex;

@@ -19,6 +19,10 @@ export type AppIconName =
   | 'x'
   | 'play'
   | 'more'
+  | 'shuffle'
+  | 'adjust'
+  | 'bookmark'
+  | 'pin'
   | 'trash'
   | 'check'
   | 'alert'
@@ -56,7 +60,20 @@ export default defineComponent({
     stroke-linejoin="round"
     aria-hidden="true"
   >
-    <template v-if="name === 'theme'">
+    <template v-if="name === 'shuffle'">
+      <path d="M3 6h3c5 0 7 12 12 12h3m-4-4 4 4-4 4M3 18h3c2 0 3-2 4-3.5M14 9c1-2 2-3 4-3h3m-4-4 4 4-4 4" />
+    </template>
+    <template v-else-if="name === 'adjust'">
+      <path d="M3 7h4m5 0h9M3 17h9m5 0h4" />
+      <circle cx="9.5" cy="7" r="2.5" /><circle cx="14.5" cy="17" r="2.5" />
+    </template>
+    <template v-else-if="name === 'bookmark'">
+      <path d="M6 3h12v18l-6-4-6 4z" />
+    </template>
+    <template v-else-if="name === 'pin'">
+      <path d="m14 3 7 7-3 1-4 4v4l-9-9h4l4-4zM9 15l-6 6" />
+    </template>
+    <template v-else-if="name === 'theme'">
       <circle cx="12" cy="12" r="8" />
       <path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none" />
     </template>

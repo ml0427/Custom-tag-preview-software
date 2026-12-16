@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { computed } from 'vue';
+import { computed, nextTick } from 'vue';
 import { buildGalleryScrollContextKey, useGalleryViewState } from './useGalleryViewState';
 
 describe('useGalleryViewState scroll memory', () => {
@@ -29,6 +29,20 @@ describe('useGalleryViewState scroll memory', () => {
     expect(useGalleryViewState('existing-gallery').viewMode.value).toBe('list');
   });
 
+  it('saves cover size and density per gallery and handles corrupt values', async () => {
+    localStorage.setItem('gallery:view:cover-size', '9999');
+    localStorage.setItem('gallery:view:density', 'unsupported');
+    const view = useGalleryViewState('view');
+    expect(view.coverSize.value).toBe(150);
+    expect(view.density.value).toBe('standard');
+    view.coverSize.value = 230;
+    view.density.value = 'organize';
+    await nextTick();
+    expect(useGalleryViewState('view').coverSize.value).toBe(230);
+    expect(useGalleryViewState('view').density.value).toBe('organize');
+    expect(useGalleryViewState('other').density.value).toBe('standard');
+  });
+
   it('normalizes invalid scroll positions to the top', () => {
     const state = useGalleryViewState('workspace-invalid-scroll-test');
 
@@ -56,7 +70,7 @@ describe('useGalleryViewState scroll memory', () => {
     const base = buildGalleryScrollContextKey({
       viewMode: 'grid',
       sourcePath: 'C:/Library',
-      selectedTagId: null,
+      tagFilterKey: null,
       sortBy: 'name',
       sortDir: 'asc',
       frequentMode: false,
@@ -66,7 +80,7 @@ describe('useGalleryViewState scroll memory', () => {
     expect(buildGalleryScrollContextKey({
       viewMode: 'list',
       sourcePath: 'C:/Library',
-      selectedTagId: null,
+      tagFilterKey: null,
       sortBy: 'name',
       sortDir: 'asc',
       frequentMode: false,
@@ -76,7 +90,7 @@ describe('useGalleryViewState scroll memory', () => {
     expect(buildGalleryScrollContextKey({
       viewMode: 'grid',
       sourcePath: 'C:/Library',
-      selectedTagId: null,
+      tagFilterKey: null,
       sortBy: 'name',
       sortDir: 'asc',
       frequentMode: true,
@@ -86,7 +100,7 @@ describe('useGalleryViewState scroll memory', () => {
     expect(buildGalleryScrollContextKey({
       viewMode: 'grid',
       sourcePath: 'C:/Library',
-      selectedTagId: 7,
+      tagFilterKey: '[[7],[],[]]',
       tagPage: 0,
       sortBy: 'name',
       sortDir: 'asc',
@@ -97,7 +111,7 @@ describe('useGalleryViewState scroll memory', () => {
     expect(buildGalleryScrollContextKey({
       viewMode: 'grid',
       sourcePath: 'C:/Library',
-      selectedTagId: 7,
+      tagFilterKey: '[[7],[],[]]',
       tagPage: 1,
       sortBy: 'name',
       sortDir: 'asc',
@@ -106,7 +120,7 @@ describe('useGalleryViewState scroll memory', () => {
     })).not.toBe(buildGalleryScrollContextKey({
       viewMode: 'grid',
       sourcePath: 'C:/Library',
-      selectedTagId: 7,
+      tagFilterKey: '[[7],[],[]]',
       tagPage: 0,
       sortBy: 'name',
       sortDir: 'asc',

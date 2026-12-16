@@ -8,65 +8,67 @@ export function useGallerySelection(
 ) {
   const selectedFileItemPath = ref<string | null>(null);
   const selectedPaths = ref<string[]>([]);
-  const lastClickIdx = ref(-1);
-  const rangeAnchorIdx = ref(-1);
+  const rangeAnchor = ref<string | null>(null);
+
+  // Visibility is independent of virtual scrolling: only the result set matters.
+  const resultPaths = computed(() => new Set(filteredFileItems.value.map(file => file.path)));
+  const visibleSelection = computed(() => selectedPaths.value.filter(path => resultPaths.value.has(path)));
+  const hiddenCount = computed(() => selectedPaths.value.length - visibleSelection.value.length);
 
   const selectedItem = computed<Item | null>(() => {
-    if (!selectedFileItemPath.value) return null;
+    if (!selectedFileItemPath.value || !resultPaths.value.has(selectedFileItemPath.value)) return null;
     return itemByPath.value.get(pathKey(selectedFileItemPath.value)) ?? null;
   });
 
   const selectedItemsData = computed(() =>
-    selectedPaths.value.flatMap(path => {
+    visibleSelection.value.flatMap(path => {
       const item = itemByPath.value.get(pathKey(path));
       return item ? [item] : [];
     })
   );
 
-  const handleFileItemClick = (item: FileItem, event?: MouseEvent) => {
-    const list = filteredFileItems.value;
-    const idx = list.findIndex(i => i.path === item.path);
+  const selectPath = (path: string) => {
+    selectedPaths.value = [path];
+    selectedFileItemPath.value = path;
+    rangeAnchor.value = path;
+  };
 
+  const retainSelection = (paths: string[]) => {
+    selectedPaths.value = paths;
+    if (!selectedFileItemPath.value || !paths.includes(selectedFileItemPath.value)) {
+      selectedFileItemPath.value = paths.at(-1) ?? null;
+    }
+    rangeAnchor.value = selectedFileItemPath.value;
+  };
+
+  const clearSelection = () => retainSelection([]);
+  const keepVisible = () => retainSelection(visibleSelection.value);
+  const removeSelectedPath = (path: string) => retainSelection(selectedPaths.value.filter(p => p !== path));
+
+  const handleFileItemClick = (item: FileItem, event?: MouseEvent) => {
     if (event?.ctrlKey || event?.metaKey) {
-      const newSet = new Set(selectedPaths.value);
-      if (newSet.has(item.path)) newSet.delete(item.path);
-      else {
-        newSet.add(item.path);
+      if (selectedPaths.value.includes(item.path)) {
+        removeSelectedPath(item.path);
+      } else {
+        selectedPaths.value = [...selectedPaths.value, item.path];
+        selectedFileItemPath.value = item.path;
+        rangeAnchor.value = item.path;
       }
-      lastClickIdx.value = idx;
-      rangeAnchorIdx.value = idx;
-      selectedPaths.value = [...newSet];
-    } else if (event?.shiftKey && rangeAnchorIdx.value >= 0) {
-      const start = Math.min(rangeAnchorIdx.value, idx);
-      const end = Math.max(rangeAnchorIdx.value, idx);
-      selectedPaths.value = list.slice(start, end + 1).map(item => item.path);
-    } else {
-      selectedPaths.value = [item.path];
-      lastClickIdx.value = idx;
-      rangeAnchorIdx.value = idx;
+      return;
     }
 
-    selectedFileItemPath.value = item.path;
-  };
-
-  const clearMultiSelect = () => {
-    selectedPaths.value = selectedFileItemPath.value ? [selectedFileItemPath.value] : [];
-  };
-
-  const clearSelection = () => {
-    selectedFileItemPath.value = null;
-    selectedPaths.value = [];
-    lastClickIdx.value = -1;
-    rangeAnchorIdx.value = -1;
-  };
-
-  const removeSelectedPath = (path: string) => {
-    if (selectedFileItemPath.value === path) selectedFileItemPath.value = null;
-    selectedPaths.value = selectedPaths.value.filter(selectedPath => selectedPath !== path);
-  };
-
-  const selectPath = (path: string) => {
-    selectedFileItemPath.value = path;
+    if (event?.shiftKey && rangeAnchor.value) {
+      // Resolve the anchor against the current order, including after sorting or filtering.
+      const list = filteredFileItems.value;
+      const anchor = list.findIndex(file => file.path === rangeAnchor.value);
+      const end = list.findIndex(file => file.path === item.path);
+      if (anchor >= 0 && end >= 0) {
+        selectedPaths.value = list.slice(Math.min(anchor, end), Math.max(anchor, end) + 1).map(file => file.path);
+        selectedFileItemPath.value = item.path;
+        return;
+      }
+    }
+    selectPath(item.path);
   };
 
   return {
@@ -75,7 +77,9 @@ export function useGallerySelection(
     selectedItem,
     selectedItemsData,
     handleFileItemClick,
-    clearMultiSelect,
+    hiddenCount,
+    visibleSelection,
+    keepVisible,
     clearSelection,
     removeSelectedPath,
     selectPath,

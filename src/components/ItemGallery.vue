@@ -9,6 +9,10 @@ import GalleryToolbar from './GalleryToolbar.vue';
 import GalleryInfoBar from './GalleryInfoBar.vue';
 import MetadataLookupModal from './MetadataLookupModal.vue';
 import AppIcon from './AppIcon.vue';
+import GalleryOptions from './GalleryOptions.vue';
+import QuickTagPane from './QuickTagPane.vue';
+import { useTagShortcuts } from '../composables/useTagShortcuts';
+import { emptyFilter, filterIds, filterKey, toggleFilterTag, type GalleryFilter, type TagFilter } from '../utils/galleryFilters';
 import { useToast } from '../composables/useToast';
 import { useRenameTagSync } from '../composables/useRenameTagSync';
 import { useGalleryData } from '../composables/useGalleryData';
@@ -26,12 +30,15 @@ import { openFileAndRecord, recordOpenForPath } from '../utils/openTracking';
 
 const props = defineProps<{
   sourcePath: string | null;
-  selectedTagId?: number | null;
+  tagFilter?: TagFilter;
   viewStateKey?: string;
   allTags: Tag[];
 }>();
 
 const emit = defineEmits<{
+  (e: 'update:tagFilter', filter: TagFilter): void;
+  (e: 'addSource'): void;
+  (e: 'openTags'): void;
   (e: 'navigateDir', path: string): void;
   (e: 'jumpToTag', tagId: number): void;
   (e: 'openFileHealth'): void;
@@ -44,13 +51,12 @@ const emit = defineEmits<{
 const { show: showToast, confirm: confirmDialog } = useToast();
 const { syncTagsAfterRename } = useRenameTagSync();
 
-const { sortBy, sortDir, viewMode, frequentMode, gallerySearch, getScrollTop, setScrollTop } = useGalleryViewState(
+const { sortBy, sortDir, viewMode, frequentMode, gallerySearch, density, coverSize, getScrollTop, setScrollTop } = useGalleryViewState(
   props.viewStateKey ?? 'default'
 );
 
 // Gallery logic composable
 const {
-  itemsData,
   fileItems,
   isLoading,
   loadError,
@@ -58,23 +64,25 @@ const {
   externalChangesReady,
   tagPage,
   tagTotalPages,
+  tagTotalCount,
   itemByPath,
   filteredFileItems,
   loadAll,
   gotoTagPage,
 } = useGalleryData(
   () => props.sourcePath,
-  () => props.selectedTagId,
+  () => props.tagFilter ?? null,
   () => gallerySearch.value,
   () => sortBy.value,
   () => sortDir.value,
   () => frequentMode.value
 );
 
+const tagFilterKey = computed(() => props.tagFilter ? filterKey(props.tagFilter) : null);
 const scrollContextKey = computed(() => buildGalleryScrollContextKey({
   viewMode: viewMode.value,
   sourcePath: props.sourcePath,
-  selectedTagId: props.selectedTagId,
+  tagFilterKey: tagFilterKey.value,
   tagPage: tagPage.value,
   sortBy: sortBy.value,
   sortDir: sortDir.value,
@@ -94,95 +102,66 @@ const {
   selectedItem,
   selectedItemsData,
   handleFileItemClick,
-  clearMultiSelect,
+  hiddenCount,
+  visibleSelection,
+  keepVisible,
   clearSelection,
   removeSelectedPath,
   selectPath,
 } = useGallerySelection(filteredFileItems, itemByPath);
 
-// Batch tag logic
-type TagPickerMode = 'add' | 'remove' | null;
-const tagPickerMode = ref<TagPickerMode>(null);
-const tagPickerSearch = ref('');
-const tagPickerSuggestions = ref<{ id: number; name: string }[]>([]);
+const quickOpen = ref(false);
 const isBatchTagging = ref(false);
-let tagDebounce: ReturnType<typeof setTimeout> | null = null;
+const { rememberTag } = useTagShortcuts();
+const busy = computed(() => isBatchTagging.value || isBatchDeleting.value || isLoading.value);
+const canBatch = computed(() => selectedPaths.value.length > 0 && !busy.value && !loadError.value && !hiddenCount.value);
 
-const removableTags = computed(() => {
-  const map = new Map<number, string>();
-  selectedItemsData.value.forEach(item =>
-    item.tags.forEach(t => map.set(t.id, t.name))
-  );
-  return [...map.entries()].map(([id, name]) => ({ id, name }));
-});
-
-const openTagPicker = (mode: 'add' | 'remove') => {
-  tagPickerMode.value = mode;
-  tagPickerSearch.value = '';
-  tagPickerSuggestions.value = [];
-};
-
-const closeTagPicker = () => {
-  tagPickerMode.value = null;
-  tagPickerSearch.value = '';
-  tagPickerSuggestions.value = [];
-};
-
-const onTagPickerInput = () => {
-  if (tagDebounce) clearTimeout(tagDebounce);
-  const q = tagPickerSearch.value.trim();
-  if (!q) { tagPickerSuggestions.value = []; return; }
-  tagDebounce = setTimeout(async () => {
-    tagPickerSuggestions.value = await api.searchTags(q);
-  }, 200);
-};
-
-const batchAddTag = async (tag: { id: number; name: string }) => {
-  closeTagPicker();
+const changeTag = async (input: Tag | string, add: boolean) => {
+  if (!canBatch.value || !externalChangesReady.value) return;
+  const paths = [...selectedPaths.value];
+  const ids = selectedItemsData.value.map(item => item.id);
+  const missing = add ? paths.filter(path => !itemByPath.value.has(pathKey(path))) : [];
   isBatchTagging.value = true;
   try {
-    const ids = selectedItemsData.value.map(i => i.id);
-    await Promise.all(ids.map(id => api.tagItem(id, tag.id)));
-    await loadAll();
-    showToast(`已為 ${ids.length} 個項目加上「${tag.name}」`, 'success');
-  } catch (e: any) {
-    showToast('批次加標籤失敗：' + (e?.message ?? e), 'error');
+    // Untracked filesystem entries have no database ID until explicitly tagged.
+    for (let i = 0; i < missing.length; i += 6) {
+      const imported = await Promise.all(missing.slice(i, i + 6).map(path => api.quickImportItem(path)));
+      ids.push(...imported.map(item => item.id));
+    }
+    const tag = typeof input === 'string' ? await api.createTag(input) : input;
+    const changed = await api.setItemsTag(ids, tag.id, add);
+    if (add) rememberTag(tag.id);
+    showToast('已為 ' + changed + ' 個項目' + (add ? '加上' : '移除') + '「' + tag.name + '」', 'success');
+  } catch (error) {
+    showToast('更新標籤失敗：' + String(error), 'error');
   } finally {
-    isBatchTagging.value = false;
-  }
-};
-
-const batchRemoveTag = async (tag: { id: number; name: string }) => {
-  closeTagPicker();
-  isBatchTagging.value = true;
-  try {
-    const ids = selectedItemsData.value.map(i => i.id);
-    await Promise.all(ids.map(id => api.untagItem(id, tag.id).catch(() => {})));
-    await loadAll();
-    showToast(`已從 ${ids.length} 個項目移除「${tag.name}」`, 'success');
-  } catch (e: any) {
-    showToast('批次移標籤失敗：' + (e?.message ?? e), 'error');
-  } finally {
+    emit('tagsChanged');
+    emit('itemUpdated');
     isBatchTagging.value = false;
   }
 };
 
 const batchDelete = async () => {
-  const paths = selectedPaths.value;
-  if (!paths.length) return;
-  if (!await confirmDialog(`確定將選取的 ${paths.length} 個項目移至資源回收筒？`)) return;
+  if (!canBatch.value) return;
+  const paths = [...selectedPaths.value];
+  const preview = paths.slice(0, 3).map(path => path.split(/[\\/]/).pop()).join('、');
+  if (!await confirmDialog('確定將選取的 ' + paths.length + ' 個項目移至資源回收筒？\n' + preview + (paths.length > 3 ? '…' : ''))) return;
+  if (!canBatch.value || paths.length !== selectedPaths.value.length ||
+      paths.some((path, i) => path !== selectedPaths.value[i])) return;
   isBatchDeleting.value = true;
   try {
-    await Promise.all(paths.map(p => api.trashItem(p, { allowMissing: !itemByPath.value.has(pathKey(p)) })));
+    const attempts = await Promise.allSettled(paths.map(path =>
+      api.trashItem(path, { allowMissing: !itemByPath.value.has(pathKey(path)) })
+    ));
+    const failed = attempts.filter(result => result.status === 'rejected');
+    if (failed.length) showToast(failed.length + ' 個項目移除失敗：' + String(failed[0].reason), 'error');
     clearSelection();
-    await loadAll();
-  } catch (e: any) {
-    showToast('批次刪除失敗：' + (e?.message ?? e), 'error');
+    emit('itemDeleted');
+    emit('tagsChanged');
   } finally {
     isBatchDeleting.value = false;
   }
 };
-
 
 const ARCHIVE_EXTS = ['zip', 'rar', '7z', 'cbz', 'cbr'];
 const readerItem = ref<Item | null>(null);
@@ -278,14 +257,16 @@ const openReaderForFileItem = async (fileItem: FileItem): Promise<boolean> => {
   return true;
 };
 
+const refresh = () => props.tagFilter && tagPage.value ? gotoTagPage(tagPage.value) : loadAll();
+
 const recordItemOpen = async (path: string) => {
   await recordOpenForPath(path, api.recordItemOpen);
-  await loadAll();
+  await refresh();
 };
 
 const openSystemFile = async (path: string) => {
   await openFileAndRecord(path, api.openFile, api.recordItemOpen);
-  await loadAll();
+  await refresh();
 };
 
 const handleFileItemDblClick = async (item: FileItem) => {
@@ -348,7 +329,8 @@ const handleContextRename = async (fileItem: FileItem, newName: string) => {
   try {
     const updated = await api.renameItem(dbItem.id, newName);
     await syncTagsAfterRename(dbItem, updated);
-    await handleRenamed(updated);
+    selectPath(updated.path);
+    emit('itemUpdated');
     emit('tagsChanged');
   } catch (e: any) {
     showToast('重新命名失敗：' + (e?.message ?? e), 'error');
@@ -369,16 +351,11 @@ const handleDelete = async (fileItem: FileItem) => {
   try {
     await api.trashItem(fileItem.path, { allowMissing: !itemByPath.value.has(pathKey(fileItem.path)) });
     removeSelectedPath(fileItem.path);
-    await loadAll();
+    emit('itemDeleted');
+    emit('tagsChanged');
   } catch (e: any) {
     showToast('刪除失敗：' + (e?.message ?? e), 'error');
   }
-};
-
-const handleRenamed = async (updated: Item) => {
-  selectPath(updated.path);
-  await loadAll();
-  emit('itemUpdated');
 };
 
 const previewTab = ref<'info' | 'edit'>('info');
@@ -390,6 +367,7 @@ const handleGalleryItemClick = (item: FileItem, event: MouseEvent) => {
 };
 
 const openPreviewEdit = (item: Item) => {
+  quickOpen.value = false;
   selectPath(item.path);
   previewTab.value = 'edit';
   isPreviewOpen.value = true;
@@ -411,32 +389,15 @@ const handleMetadataLookup = async (fileItem: FileItem) => {
   metadataLookupItem.value = dbItem;
 };
 
-const handleMetadataApplied = async () => {
-  if (metadataLookupItem.value) {
-    try {
-      metadataLookupItem.value = await api.getItem(metadataLookupItem.value.id);
-    } catch (e) {
-      console.error('handleMetadataApplied: failed to reload item', e);
-    }
-  }
-  await loadAll();
+const handleMetadataApplied = () => {
   emit('tagsChanged');
   emit('itemUpdated');
   metadataLookupItem.value = null;
 };
 
-const handlePreviewUpdated = async () => {
-  await loadAll();
-  emit('itemUpdated');
-};
-
-const handlePreviewTagsChanged = async () => {
-  emit('tagsChanged');
-};
-
-
 const handleSort = (col: string) => {
   if (col !== 'name' && col !== 'size' && col !== 'date') return;
+  frequentMode.value = false;
   if (sortBy.value === col) {
     sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc';
   } else {
@@ -450,33 +411,38 @@ const sortBtnLabel = computed(() =>
   `${sortColLabels[sortBy.value]} ${sortDir.value === 'asc' ? '↑' : '↓'}`
 );
 
-const totalCount = computed(() =>
-  props.selectedTagId != null ? itemsData.value.length : fileItems.value.length
-);
-
-const totalSizeBytes = computed(() => {
-  const list = props.selectedTagId != null ? itemsData.value : fileItems.value;
-  return list.reduce((s, i) => s + (i.fileSize ?? 0), 0);
+const currentFilter = computed<GalleryFilter>(() => ({
+  tags: props.tagFilter ?? emptyFilter(),
+  search: gallerySearch.value.trim(),
+  frequent: frequentMode.value,
+}));
+const activeTagIds = computed(() => filterIds(currentFilter.value.tags));
+const hasCollection = computed(() => !!props.sourcePath || !!props.tagFilter);
+const totalCount = computed(() => props.tagFilter ? tagTotalCount.value : fileItems.value.length);
+const totalSizeLabel = computed(() => {
+  const total = filteredFileItems.value.reduce((s, item) => s + (item.fileSize ?? 0), 0);
+  return total ? formatSize(total) : '';
 });
-
-const totalSizeLabel = computed(() => formatSize(totalSizeBytes.value) || '—');
-
-const filterLabel = computed(() => {
-  if (props.selectedTagId != null) return '標籤篩選';
-  if (gallerySearch.value.trim()) return `"${gallerySearch.value.trim()}"`;
-  return '全部';
-});
-
-const emptyStateTitle = computed(() =>
-  frequentMode.value ? '還沒有常用項目' : '此目錄沒有任何檔案'
-);
+const clearSearch = () => {
+  gallerySearch.value = '';
+  frequentMode.value = false;
+};
+const applyFilter = (filter: GalleryFilter) => {
+  gallerySearch.value = filter.search;
+  frequentMode.value = filter.frequent;
+  if (props.tagFilter) emit('update:tagFilter', filter.tags);
+};
+const clearFilters = () => applyFilter({ search: '', frequent: false, tags: emptyFilter() });
 
 const workspaceTitle = computed(() => {
   if (props.sourcePath) {
     return props.sourcePath.replace(/[/\\]+$/, '').split(/[/\\]/).filter(Boolean).pop() ?? '工作目錄';
   }
-  if (props.selectedTagId != null) {
-    return props.allTags.find(tag => tag.id === props.selectedTagId)?.name ?? '標籤結果';
+  if (props.tagFilter) {
+    if (props.tagFilter.all.length === 1 && activeTagIds.value.length === 1) {
+      return props.allTags.find(tag => tag.id === props.tagFilter?.all[0])?.name ?? '標籤結果';
+    }
+    return activeTagIds.value.length ? '標籤結果' : '全部項目';
   }
   return '典藏工作台';
 });
@@ -486,13 +452,24 @@ const workspaceBreadcrumb = computed(() => {
     const parts = props.sourcePath.replace(/\\/g, '/').split('/').filter(Boolean).slice(0, -1);
     return parts.length > 2 ? `… / ${parts.slice(-2).join(' / ')}` : parts.join(' / ');
   }
-  return props.selectedTagId != null ? '跨工作目錄 / 標籤結果' : '';
+  return props.tagFilter ? '跨工作目錄' : '';
 });
 
-const emptyStateHint = computed(() => (
-  frequentMode.value ? '開啟內容後，常用項目會依使用次數排列在這裡。' : '這個位置目前沒有可顯示的內容。'
-));
-
+const emptyState = computed(() => {
+  const term = currentFilter.value.search;
+  if (term) return { title: '找不到符合「' + term + '」的項目', hint: '試試其他關鍵字，或清除目前的篩選條件。', label: '清除篩選', action: clearFilters };
+  if (frequentMode.value) return { title: '沒有符合條件的常用項目', hint: '開啟過的內容會依使用次數排列。', label: '關閉常用', action: clearSearch };
+  if (props.tagFilter) {
+    const single = props.tagFilter.all.length === 1 && activeTagIds.value.length === 1;
+    return {
+      title: single ? '這個標籤尚未套用到任何可顯示的項目' : activeTagIds.value.length ? '沒有符合這組標籤的項目' : '還沒有已追蹤的項目',
+      hint: activeTagIds.value.length ? '可以移除部分條件，或重新選擇標籤。' : '新增工作目錄後，就可以跨目錄整理標籤。',
+      label: activeTagIds.value.length ? '返回標籤列表' : '新增目錄',
+      action: () => { if (activeTagIds.value.length) { clearFilters(); emit('openTags'); } else emit('addSource'); },
+    };
+  }
+  return { title: '此資料夾目前沒有檔案', hint: '可以回到上一層，或選擇其他工作目錄。', label: parentPath.value ? '返回上一層' : '新增目錄', action: () => parentPath.value ? goUp() : emit('addSource') };
+});
 
 const {
   isPreviewOpen,
@@ -502,53 +479,43 @@ const {
   stopResizing,
 } = useGalleryPreviewResize();
 
-const { openDetails } = useGalleryDetails({
+const { openDetails: showDetails } = useGalleryDetails({
   itemByPath,
   previewTab,
   isPreviewOpen,
   selectItem: handleFileItemClick,
   importItem: api.quickImportItem,
-  reloadItems: loadAll,
+  reloadItems: refresh,
   onError: error => showToast('無法載入詳情：' + String(error), 'error'),
 });
 
-// loadAll 後 selectedItem 由 computed 自動更新，不需要任何額外操作
-const refresh = () => loadAll();
-
-watch(() => props.sourcePath, () => {
-  clearSelection();
-  loadAll();
-});
-
-watch(() => props.selectedTagId, () => {
-  loadAll();
-});
-
-watch([gallerySearch, sortBy, sortDir, frequentMode], () => {
-  // Filesystem mode derives these filters from the real directory listing.
-  // Tag mode must reload because filtering, ordering, and pagination happen
-  // over the complete database result on the backend.
-  if (props.selectedTagId != null) loadAll();
-});
-
-onMounted(() => {
-  loadAll();
-  document.addEventListener('click', onDocClick);
-});
-
-onUnmounted(() => {
-  stopResizing();
-  document.removeEventListener('click', onDocClick);
-});
-
-const onDocClick = (e: MouseEvent) => {
-  if (tagPickerMode.value && !(e.target as HTMLElement).closest('.batch-tag-wrap')) {
-    closeTagPicker();
-  }
+const openDetails = (item: FileItem) => {
+  quickOpen.value = false;
+  return showDetails(item);
 };
+const showQuickTags = computed(() => (quickOpen.value || (isPreviewOpen.value && selectedPaths.value.length > 1))
+  && !!selectedPaths.value.length && !hiddenCount.value && !loadError.value);
+const showInspector = computed(() => showQuickTags.value || (isPreviewOpen.value && !hiddenCount.value));
+const closeInspector = () => {
+  quickOpen.value = false;
+  isPreviewOpen.value = false;
+};
+const changePage = (page: number) => {
+  clearSelection();
+  return gotoTagPage(page);
+};
+watch(() => selectedPaths.value.length, count => {
+  if (!count) quickOpen.value = false;
+});
+watch([() => props.sourcePath, tagFilterKey, gallerySearch, sortBy, sortDir, frequentMode],
+  ([path, filter], [oldPath, oldFilter]) => {
+    if (path !== oldPath || filter !== oldFilter) clearSelection();
+    if (path !== oldPath || filter !== null) loadAll();
+  });
 
-defineExpose({ refresh });
-
+onMounted(loadAll);
+onUnmounted(stopResizing);
+defineExpose({ refresh, clearSearch });
 
 const parentPath = computed(() => {
   if (!props.sourcePath) return null;
@@ -569,9 +536,14 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
             <p v-if="workspaceBreadcrumb" class="workspace-breadcrumb" :title="sourcePath ?? ''">{{ workspaceBreadcrumb }}</p>
             <h1>{{ workspaceTitle }}</h1>
           </div>
+          <GalleryOptions v-if="hasCollection" :scope="viewStateKey ?? 'default'" :current="currentFilter"
+            :tags="allTags" :grid="viewMode === 'grid'" v-model:density="density" v-model:coverSize="coverSize" @apply="applyFilter" />
         </div>
 
         <GalleryToolbar
+          v-if="hasCollection"
+          :canRandomOpen="!!filteredFileItems.length && !busy && !loadError && !isRandomOpening"
+          @randomOpen="openRandomItem"
           :sourcePath="sourcePath"
           v-model:searchQuery="gallerySearch"
           :sortBy="sortBy"
@@ -581,69 +553,47 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
           v-model:frequentMode="frequentMode"
           :isLoading="isLoading"
           :hasParent="!!parentPath"
-          @refresh="loadAll"
+          @refresh="refresh"
           @goUp="goUp"
           @updateSortBy="handleSort"
           @toggleSortDir="handleSort(sortBy)"
         />
 
         <GalleryInfoBar
-          v-if="sourcePath || selectedTagId != null"
+          v-if="hasCollection && !loadError"
           :count="filteredFileItems.length"
           :totalCount="totalCount"
-          :searchQuery="gallerySearch"
-          :filterLabel="filterLabel"
+          :paged="!!tagFilter && tagTotalPages > 1"
+          :current="currentFilter"
+          :tags="allTags"
           :sizeLabel="totalSizeLabel"
-        />
-
-        <div v-if="selectedPaths.length > 1" class="selection-command-bar">
-          <span class="batch-count">已選取 {{ selectedPaths.length }} 項</span>
-          <button class="batch-btn" @click="clearMultiSelect">取消選取</button>
-
-          <div class="batch-tag-wrap">
-            <button class="batch-btn" :disabled="isBatchTagging" @click="tagPickerMode === 'add' ? closeTagPicker() : openTagPicker('add')">
-              ＋ 加標籤
-            </button>
-            <div v-if="tagPickerMode === 'add'" class="tag-picker-popover surface-popover">
-              <input
-                v-model="tagPickerSearch"
-                class="tag-picker-input"
-                placeholder="搜尋標籤…"
-                @input="onTagPickerInput"
-                autofocus
-              />
-              <div class="tag-picker-list">
-                <div
-                  v-for="t in tagPickerSuggestions"
-                  :key="t.id"
-                  class="tag-picker-item"
-                  @mousedown.prevent="batchAddTag(t)"
-                >{{ t.name }}</div>
-                <div v-if="tagPickerSearch && !tagPickerSuggestions.length" class="tag-picker-empty">無符合標籤</div>
-              </div>
-            </div>
-          </div>
-
-          <div class="batch-tag-wrap">
-            <button class="batch-btn" :disabled="isBatchTagging || !removableTags.length" @click="tagPickerMode === 'remove' ? closeTagPicker() : openTagPicker('remove')">
-              － 移標籤
-            </button>
-            <div v-if="tagPickerMode === 'remove'" class="tag-picker-popover surface-popover">
-              <div class="tag-picker-list">
-                <div
-                  v-for="t in removableTags"
-                  :key="t.id"
-                  class="tag-picker-item"
-                  @mousedown.prevent="batchRemoveTag(t)"
-                >{{ t.name }}</div>
-                <div v-if="!removableTags.length" class="tag-picker-empty">已選項目無標籤</div>
-              </div>
-            </div>
-          </div>
-
-          <button class="batch-btn batch-danger" :disabled="isBatchDeleting" @click="batchDelete">
-            {{ isBatchDeleting ? '刪除中...' : '移至資源回收筒' }}
+          @clear="clearFilters"
+          @remove="(group, id) => emit('update:tagFilter', toggleFilterTag(currentFilter.tags, group, id))"
+        >
+          <button v-if="selectedPaths.length === 1 && !hiddenCount" class="quick-link"
+            :disabled="busy" @click="quickOpen = true">
+            <AppIcon name="tag" :size="14" />快速貼標
           </button>
+        </GalleryInfoBar>
+
+        <div v-if="!isLoading && !loadError && (selectedPaths.length > 1 || hiddenCount)"
+          class="selection-command-bar" :class="{ warning: hiddenCount > 0 }">
+          <span class="batch-count" aria-live="polite">
+            已選取 {{ selectedPaths.length }} 項<template v-if="hiddenCount">，其中 {{ hiddenCount }} 項未顯示</template>
+          </span>
+          <template v-if="hiddenCount">
+            <button v-if="gallerySearch.trim() || frequentMode" class="batch-btn" @click="clearSearch">顯示全部</button>
+            <button class="batch-btn primary" @click="keepVisible">
+              {{ visibleSelection.length ? '只保留可見的 ' + visibleSelection.length + ' 項' : '取消全部選取' }}
+            </button>
+          </template>
+          <template v-else>
+            <button class="batch-btn" @click="clearSelection">取消選取</button>
+            <button class="batch-btn" :disabled="busy" @click="quickOpen = true">快速貼標</button>
+            <button class="batch-btn batch-danger" :disabled="!canBatch" @click="batchDelete">
+              {{ isBatchDeleting ? '移除中…' : '移至資源回收筒' }}
+            </button>
+          </template>
         </div>
 
         <div v-if="externalChangesReady && externalChanges.length" class="external-change-banner">
@@ -655,36 +605,36 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
       </div>
 
       <div class="table-wrapper">
-        <div v-if="!sourcePath && selectedTagId == null" class="no-workspace-state">
+        <div v-if="!hasCollection" class="no-workspace-state">
           <span class="state-index"><AppIcon name="archive" :size="28" /></span>
-          <span class="state-kicker">No collection selected</span>
-          <h3>先選擇一個典藏位置</h3>
-          <p>從左側選擇工作目錄或標籤，內容會顯示在這裡。</p>
+          <h3>開始建立你的檔案庫</h3>
+          <p>選擇一個工作目錄，瀏覽檔案並加上標籤。</p>
+          <button class="btn-primary state-action" @click="emit('addSource')">＋ 新增目錄</button>
         </div>
 
         <div v-else-if="isLoading" class="loader">
           <div class="spinner"></div>
-          <span class="state-kicker">Reading index</span>
           <h3>正在讀取內容</h3>
         </div>
 
         <div v-else-if="loadError" class="error-state">
-          <span class="state-kicker">Read error</span>
-          <h3>無法讀取這個目錄</h3>
+          <h3>無法讀取內容</h3>
           <p>{{ loadError }}</p>
-          <button class="page-btn" @click="loadAll">重試</button>
+          <button class="page-btn" @click="refresh">重試</button>
         </div>
 
         <div v-else-if="filteredFileItems.length === 0" class="empty-state">
-          <span class="state-kicker">Empty index</span>
-          <h3>{{ emptyStateTitle }}</h3>
-          <p>{{ emptyStateHint }}</p>
+          <h3>{{ emptyState.title }}</h3>
+          <p>{{ emptyState.hint }}</p>
+          <button class="btn-primary state-action" @click="emptyState.action()">{{ emptyState.label }}</button>
         </div>
 
         <FileExplorerTable
           v-else-if="viewMode === 'list'"
           ref="fileExplorerTableRef"
-          :key="'list-' + props.sourcePath + '-' + String(props.selectedTagId ?? '')"
+          :key="'list-' + props.sourcePath + '-' + tagFilterKey"
+          :frequentMode="frequentMode"
+          @deleteSelection="batchDelete"
           :items="filteredFileItems"
           :itemByPath="itemByPath"
           :selectedItemPath="selectedFileItemPath"
@@ -703,7 +653,7 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
           @detail="handleContextDetail"
           @metadataLookup="handleMetadataLookup"
           @editRules="handleEditRules"
-          @rulesApplied="loadAll"
+          @rulesApplied="emit('itemUpdated'); emit('tagsChanged')"
           @rename="handleContextRename"
           @delete="handleDelete"
           @sort="handleSort"
@@ -719,7 +669,10 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
           :searchQuery="gallerySearch"
           :scrollStateKey="scrollContextKey"
           :initialScrollTop="initialScrollTop"
+          @deleteSelection="batchDelete"
           :showOpenCount="frequentMode"
+          :density="density"
+          :coverSize="coverSize"
           :isRandomOpening="isRandomOpening"
           @click="handleGalleryItemClick"
           @dblclick="handleFileItemDblClick"
@@ -729,41 +682,45 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
           @detail="handleContextDetail"
           @metadataLookup="handleMetadataLookup"
           @editRules="handleEditRules"
-          @rulesApplied="loadAll"
+          @rulesApplied="emit('itemUpdated'); emit('tagsChanged')"
           @rename="handleContextRename"
           @delete="handleDelete"
           @scrollPositionChange="handleScrollPositionChange"
         />
       </div>
 
-      <div class="status-bar" v-if="selectedTagId != null && tagTotalPages > 1">
+      <div class="status-bar" v-if="tagFilter && tagTotalPages > 1">
         <div class="pagination">
-          <button class="page-btn" :disabled="tagPage === 0" @click="gotoTagPage(tagPage - 1)">‹</button>
+          <button class="page-btn" :disabled="busy || tagPage === 0" @click="changePage(tagPage - 1)" aria-label="上一頁">‹</button>
           <span class="page-info">{{ tagPage + 1 }} / {{ tagTotalPages }}</span>
-          <button class="page-btn" :disabled="tagPage >= tagTotalPages - 1" @click="gotoTagPage(tagPage + 1)">›</button>
+          <button class="page-btn" :disabled="busy || tagPage >= tagTotalPages - 1" @click="changePage(tagPage + 1)" aria-label="下一頁">›</button>
         </div>
       </div>
     </div>
 
     <div
-      v-if="isPreviewOpen"
+      v-if="showInspector"
       class="inspector-resizer"
       :class="{ 'is-resizing': isResizing }"
       @mousedown="startResizing"
     ></div>
 
-    <PreviewPane
-      v-if="isPreviewOpen"
-      :item="selectedItem"
-      :allTags="allTags"
-      :initialTab="previewTab"
-      :style="{ width: previewWidth + 'px', minWidth: previewWidth + 'px' }"
-      @tag-click="emit('jumpToTag', $event.id)"
-      @updated="handlePreviewUpdated"
-      @tagsChanged="handlePreviewTagsChanged"
-      @deleted="emit('itemDeleted')"
-      @close="isPreviewOpen = false"
-    />
+    <div v-if="showInspector" class="inspector-slot" :style="{ '--preview-width': previewWidth + 'px' }">
+      <QuickTagPane v-if="showQuickTags" :tags="allTags" :total="selectedPaths.length" :items="selectedItemsData"
+        :busy="busy || !externalChangesReady" @change="changeTag" @close="closeInspector" />
+      <PreviewPane
+        v-else
+        :item="selectedItem"
+        :allTags="allTags"
+        :initialTab="previewTab"
+        @quickTags="quickOpen = true"
+        @tag-click="emit('jumpToTag', $event.id)"
+        @updated="emit('itemUpdated')"
+        @tagsChanged="emit('tagsChanged')"
+        @deleted="emit('itemDeleted')"
+        @close="closeInspector"
+      />
+    </div>
 
     <ComicSlideReader
       :item="readerItem"
@@ -782,12 +739,16 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
 <style scoped>
 .main-layout {
   display: flex;
+  container: workbench / inline-size;
+  position: relative;
+  min-width: 0;
   flex: 1;
   overflow: hidden;
   height: 100vh;
 }
 
 .gallery-container {
+  container: gallery / inline-size;
   flex: 1;
   min-width: 0;
   padding: 14px 22px 0;
@@ -798,6 +759,7 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
 
 .inspector-resizer {
   width: 4px;
+  flex: none;
   height: 100vh;
   cursor: col-resize;
   background: transparent;
@@ -827,15 +789,6 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
   min-width: 0;
 }
 
-.state-kicker {
-  color: var(--content-muted);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  font-weight: 500;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-}
-
 .workspace-title-block h1 {
   margin: 3px 0 2px;
   color: var(--content-primary);
@@ -853,7 +806,7 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
   margin: 0;
   color: var(--content-muted);
   font-family: var(--font-jp);
-  font-size: 0.72rem;
+  font-size: max(12px, 0.75rem);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1005,7 +958,7 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
 
 @keyframes selection-in { from { transform: translateY(-5px); opacity: 0; } }
 
-.batch-count { font-weight: 600; color: var(--accent); font-size: 0.9rem; margin-right: 8px; }
+
 .batch-btn {
   background: var(--bg-overlay-soft);
   border: 1px solid var(--border-default);
@@ -1021,50 +974,47 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
 .batch-danger { color: var(--color-danger); }
 .batch-danger:hover:not(:disabled) { background: var(--color-danger-bg-subtle); border-color: var(--color-danger); }
 
-.batch-tag-wrap { position: relative; }
-.tag-picker-popover {
-  position: absolute;
-  top: calc(100% + 8px);
-  left: 50%;
-  transform: translateX(-50%);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  width: 220px;
-  box-shadow: var(--shadow-popover);
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.batch-btn.primary { background: var(--accent); color: var(--text-on-accent); border-color: var(--accent); }
+.batch-btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
+.selection-command-bar.warning { background: var(--color-warning-bg-subtle); border-color: var(--color-warning); }
+.batch-count { font-weight: 600; color: var(--accent); margin-right: auto; font-size: max(13px, 0.85rem); }
+.warning .batch-count { color: var(--color-warning); }
+.quick-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  font-size: max(13px, 0.8rem);
+  background: transparent;
+  color: var(--accent);
+  padding: 2px 4px;
 }
-.tag-picker-input {
-  background: var(--bg-panel);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm);
-  color: var(--text-primary);
-  padding: 6px 10px;
-  font-size: 0.85rem;
-  outline: none;
+.quick-link:hover { background: var(--accent-bg-subtle); }
+.state-action { margin-top: 9px; min-height: 36px; }
+.empty-state h3 { max-width: min(95%, 500px); overflow-wrap: anywhere; }
+.empty-state, .no-workspace-state, .error-state { overflow-y: auto; justify-content: safe center; }
+.inspector-slot {
+  width: clamp(260px, var(--preview-width), calc(100% - 414px));
+  flex: none;
+  min-width: 0;
 }
-.tag-picker-input:focus { border-color: var(--accent); }
-.tag-picker-list { max-height: 200px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
-.tag-picker-item {
-  padding: 6px 10px;
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 0.85rem;
-  color: var(--text-secondary);
+@container workbench (max-width: 860px) {
+  .gallery-container { padding-inline: 12px; }
 }
-.tag-picker-item:hover { background: var(--bg-overlay-soft); color: var(--text-primary); }
-.tag-picker-empty { padding: 10px; text-align: center; font-size: 0.8rem; color: var(--text-tertiary); }
-
-@media (max-width: 959px) {
-  .gallery-container {
-    padding-inline: 12px;
+@container workbench (max-width: 720px) {
+  .inspector-slot {
+    position: absolute;
+    z-index: 250;
+    inset: 0 0 0 auto;
+    width: min(328px, 94%);
+    box-shadow: var(--shadow-modal);
   }
-
-  .inspector-resizer {
-    display: none;
-  }
+  .inspector-resizer { display: none; }
+}
+@container gallery (max-width: 560px) {
+  .batch-btn { padding: 5px 7px; font-size: 13px; }
+  .selection-command-bar { gap: 5px; padding: 6px; }
+  .workspace-heading { gap: 6px; }
+  .workspace-title-block h1 { font-size: 18px; }
 }
 </style>

@@ -1,5 +1,6 @@
 import { ref, computed } from 'vue';
 import { api, type Item, type FileItem } from '../api';
+import type { TagFilter } from '../utils/galleryFilters';
 import { pathKey } from '../utils/pathKey';
 import { computeExternalChanges, type ExternalChange } from './useExternalChanges';
 
@@ -17,7 +18,7 @@ type GallerySortDir = 'asc' | 'desc';
 interface GalleryLoadContext {
   generation: number;
   path: string | null;
-  tagId: number | null | undefined;
+  filter: TagFilter | null;
   search: string;
   sortBy: GallerySortBy;
   sortDir: GallerySortDir;
@@ -28,6 +29,7 @@ interface ItemPageResult {
   content: Item[];
   page: number;
   totalPages: number;
+  totalCount: number;
 }
 
 interface FileItemsResult {
@@ -46,7 +48,7 @@ const searchableName = (name: string, isDir: boolean, query: string): string => 
 
 export function useGalleryData(
   sourcePath: () => string | null,
-  selectedTagId: () => number | null | undefined,
+  getFilter: () => TagFilter | null,
   gallerySearch: () => string,
   sortBy: () => GallerySortBy,
   sortDir: () => GallerySortDir,
@@ -61,12 +63,13 @@ export function useGalleryData(
   const externalChangesReady = ref(false);
   const tagPage = ref(0);
   const tagTotalPages = ref(1);
+  const tagTotalCount = ref(0);
   const TAG_PAGE_SIZE = 200;
   const EXTERNAL_CHANGE_PAGE_SIZE = 1000;
   let loadGeneration = 0;
 
   const itemByPath = computed(() => {
-    const hasTagFilter = selectedTagId() != null;
+    const hasTagFilter = getFilter() != null;
     const index = new Map<string, Item>();
     for (const item of itemsData.value) index.set(pathKey(item.path), item);
     if (!hasTagFilter) {
@@ -76,8 +79,8 @@ export function useGalleryData(
   });
 
   const filteredFileItems = computed(() => {
-    const sTagId = selectedTagId();
-    const base: FileItem[] = sTagId != null
+    const filter = getFilter();
+    const base: FileItem[] = filter != null
       ? itemsData.value.map(item => {
         const ext = item.itemType === 'folder' ? '' : item.path.split('.').pop() || '';
         const mtime = item.fileModifiedAt ? formatLocalMinute(item.fileModifiedAt) : '';
@@ -94,7 +97,7 @@ export function useGalleryData(
 
     // The backend has already filtered and sorted the complete tag result
     // before pagination. Preserve that page order exactly.
-    if (sTagId != null) return base;
+    if (filter != null) return base;
 
     const q = gallerySearch().trim().toLowerCase();
     let items = base;
@@ -147,7 +150,7 @@ export function useGalleryData(
     const context: GalleryLoadContext = {
       generation: ++loadGeneration,
       path: sourcePath(),
-      tagId: selectedTagId(),
+      filter: getFilter(),
       search: gallerySearch().trim(),
       sortBy: sortBy(),
       sortDir: sortDir(),
@@ -176,8 +179,8 @@ export function useGalleryData(
     context: GalleryLoadContext,
     page = 0,
   ): Promise<ItemPageResult> => {
-    const sTagIds = context.tagId != null ? [context.tagId] : undefined;
-    const serverSortBy = context.tagId != null
+    const filter = context.filter;
+    const serverSortBy = context.filter != null
         ? context.frequentMode
           ? 'openCount'
           : context.sortBy === 'size'
@@ -186,11 +189,11 @@ export function useGalleryData(
               ? 'fileModifiedAt'
               : 'name'
         : 'importAt';
-    const res = context.tagId != null
+    const res = filter != null
         ? await api.getItems(
           page,
           TAG_PAGE_SIZE,
-          sTagIds,
+          filter.all,
           serverSortBy,
           context.frequentMode ? 'desc' : context.sortDir,
           undefined,
@@ -198,6 +201,8 @@ export function useGalleryData(
           false,
           context.search || undefined,
           context.frequentMode ? true : undefined,
+          filter.any,
+          filter.exclude,
         )
         : await api.getItems(
           page,
@@ -211,6 +216,7 @@ export function useGalleryData(
       content: res.content,
       page,
       totalPages: Math.max(1, res.totalPages),
+      totalCount: res.totalElements,
     };
   };
 
@@ -218,13 +224,14 @@ export function useGalleryData(
     itemsData.value = result.content;
     tagPage.value = result.page;
     tagTotalPages.value = result.totalPages;
+    tagTotalCount.value = result.totalCount;
   };
 
   const fetchExternalChangeItems = async (
     path: string | null,
-    tagId: number | null | undefined,
+    filter: TagFilter | null,
   ): Promise<ItemPageResult> => {
-    if (tagId != null || !path) return { content: [], page: 0, totalPages: 1 };
+    if (filter != null || !path) return { content: [], page: 0, totalPages: 1, totalCount: 0 };
 
     const firstPage = await api.getItems(
       0,
@@ -240,12 +247,13 @@ export function useGalleryData(
       content: firstPage.content,
       page: 0,
       totalPages: Math.max(1, firstPage.totalPages),
+      totalCount: firstPage.totalElements,
     };
   };
 
   const detectExternalChanges = (
     path: string | null,
-    tagId: number | null | undefined,
+    filter: TagFilter | null,
     directoryReadFailed = false,
   ) => {
     if (directoryReadFailed) {
@@ -255,7 +263,7 @@ export function useGalleryData(
       externalChangesReady.value = false;
       return;
     }
-    if (tagId != null || !path) {
+    if (filter != null || !path) {
       externalChanges.value = [];
       externalChangesReady.value = true;
       return;
@@ -268,7 +276,7 @@ export function useGalleryData(
     context: GalleryLoadContext,
     firstPage: ItemPageResult,
   ) => {
-    if (!context.path || context.tagId != null || firstPage.totalPages <= 1) return;
+    if (!context.path || context.filter != null || firstPage.totalPages <= 1) return;
     for (let start = 1; start < firstPage.totalPages; start += EXTERNAL_CHANGE_CONCURRENCY) {
       const pages = Array.from(
         { length: Math.min(EXTERNAL_CHANGE_CONCURRENCY, firstPage.totalPages - start) },
@@ -300,16 +308,23 @@ export function useGalleryData(
         return;
       }
     }
-    if (isCurrent(context)) detectExternalChanges(context.path, context.tagId);
+    if (isCurrent(context)) detectExternalChanges(context.path, context.filter);
   };
 
   const loadAll = async () => {
     const context = beginLoad();
+    if (!context.path && !context.filter) {
+      fileItems.value = [];
+      itemsData.value = [];
+      externalChangeItemsData.value = [];
+      isLoading.value = false;
+      return;
+    }
     try {
       const [nextFileItems, nextItemsPage, nextExternalItems] = await Promise.all([
         fetchFileItems(context.path),
         fetchItemsPage(context),
-        fetchExternalChangeItems(context.path, context.tagId),
+        fetchExternalChangeItems(context.path, context.filter),
       ]);
       if (!isCurrent(context)) return;
       fileItems.value = nextFileItems.content;
@@ -322,9 +337,9 @@ export function useGalleryData(
       publishItemsPage(nextItemsPage);
       externalChangeItemsData.value = nextExternalItems.content;
       if (nextFileItems.error) {
-        detectExternalChanges(context.path, context.tagId, true);
+        detectExternalChanges(context.path, context.filter, true);
       } else if (nextExternalItems.totalPages <= 1) {
-        detectExternalChanges(context.path, context.tagId);
+        detectExternalChanges(context.path, context.filter);
       } else {
         // Until every DB page is available, change detection would report
         // false missing or untracked entries from the partial cache.
@@ -347,9 +362,13 @@ export function useGalleryData(
   const gotoTagPage = async (page: number) => {
     const context = beginLoad();
     try {
-      const result = await fetchItemsPage(context, page);
+      let result = await fetchItemsPage(context, page);
+      if (isCurrent(context) && page >= result.totalPages) {
+        result = await fetchItemsPage(context, result.totalPages - 1);
+      }
       if (!isCurrent(context)) return;
       publishItemsPage(result);
+      externalChangesReady.value = true;
     } catch (error) {
       if (isCurrent(context)) {
         console.error(error);
@@ -369,6 +388,7 @@ export function useGalleryData(
     externalChangesReady,
     tagPage,
     tagTotalPages,
+    tagTotalCount,
     itemByPath,
     filteredFileItems,
     loadAll,

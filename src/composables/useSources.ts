@@ -5,6 +5,7 @@ import type { ToastType } from './useToast';
 
 interface UseSourcesOptions {
   selectedPath: () => string | null;
+  onChanged: () => void;
   select: (path: string | null) => void;
   showToast: (message: string, type?: ToastType, duration?: number) => void;
   confirmDialog: (message: string) => Promise<boolean>;
@@ -35,6 +36,7 @@ export function useSources(options: UseSourcesOptions) {
       const result = await api.addSource(path);
       options.showToast(`已新增來源，匯入 ${result.importedCount} 個項目`, 'success');
       await loadSources();
+      options.onChanged();
     } catch (e) {
       options.showToast('新增來源失敗: ' + String(e), 'error');
     } finally {
@@ -53,6 +55,7 @@ export function useSources(options: UseSourcesOptions) {
       if (options.selectedPath()?.startsWith(source.path)) options.select(null);
       options.showToast(`已移除來源，清除 ${result.removedCount} 筆追蹤紀錄`, 'success');
       await loadSources();
+      options.onChanged();
     } catch (error) {
       options.showToast('移除來源失敗: ' + String(error), 'error');
     } finally {

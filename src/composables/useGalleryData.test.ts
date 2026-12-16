@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick, ref } from 'vue';
 import { api, type FileItem, type Item, type Page } from '../api';
+import { singleTag } from '../utils/galleryFilters';
 import { useGalleryData } from './useGalleryData';
 
 vi.mock('../api', async importOriginal => {
@@ -93,7 +94,7 @@ describe('useGalleryData', () => {
 
     const gallery = useGalleryData(
       () => 'C:/Library',
-      () => undefined,
+      () => null,
       () => '',
       () => 'name',
       () => 'asc',
@@ -121,7 +122,7 @@ describe('useGalleryData', () => {
 
     const gallery = useGalleryData(
       () => 'C:/Library',
-      () => 7,
+      () => singleTag(7),
       () => 'tag',
       () => 'name',
       () => 'asc',
@@ -148,7 +149,7 @@ describe('useGalleryData', () => {
 
     const gallery = useGalleryData(
       () => null,
-      () => 7,
+      () => singleTag(7),
       () => '',
       () => 'name',
       () => 'asc',
@@ -183,7 +184,7 @@ describe('useGalleryData', () => {
 
     const gallery = useGalleryData(
       () => 'C:/Library',
-      () => undefined,
+      () => null,
       () => '',
       () => 'name',
       () => 'asc',
@@ -213,7 +214,7 @@ describe('useGalleryData', () => {
 
     const gallery = useGalleryData(
       () => 'C:/Library',
-      () => undefined,
+      () => null,
       () => '',
       () => 'name',
       () => 'asc',
@@ -240,7 +241,7 @@ describe('useGalleryData', () => {
 
     const gallery = useGalleryData(
       () => 'C:/Library',
-      () => undefined,
+      () => null,
       () => 'alpha',
       () => 'name',
       () => 'asc',
@@ -266,7 +267,7 @@ describe('useGalleryData', () => {
 
     const gallery = useGalleryData(
       () => 'C:/Library',
-      () => 7,
+      () => singleTag(7),
       () => '',
       () => 'date',
       () => 'asc',
@@ -291,7 +292,7 @@ describe('useGalleryData', () => {
 
     const gallery = useGalleryData(
       () => 'C:/Library',
-      () => undefined,
+      () => null,
       () => '',
       () => 'name',
       () => 'asc',
@@ -322,7 +323,7 @@ describe('useGalleryData', () => {
 
     const gallery = useGalleryData(
       () => 'C:/Library',
-      () => undefined,
+      () => null,
       () => '',
       () => 'name',
       () => 'asc',
@@ -360,7 +361,7 @@ describe('useGalleryData', () => {
 
     const gallery = useGalleryData(
       () => null,
-      () => 7,
+      () => singleTag(7),
       () => '',
       () => 'name',
       () => 'asc',
@@ -386,7 +387,7 @@ describe('useGalleryData', () => {
 
     const gallery = useGalleryData(
       () => 'C:/Library',
-      () => undefined,
+      () => null,
       () => '',
       () => 'name',
       () => 'asc',
@@ -412,7 +413,7 @@ describe('useGalleryData', () => {
 
     const gallery = useGalleryData(
       () => 'C:/Library',
-      () => undefined,
+      () => null,
       () => 'needle',
       () => 'name',
       () => 'asc',
@@ -435,7 +436,7 @@ describe('useGalleryData', () => {
     const query = ref('Z');
     const gallery = useGalleryData(
       () => 'C:/Library',
-      () => undefined,
+      () => null,
       () => query.value,
       () => 'name',
       () => 'asc',
@@ -457,7 +458,7 @@ describe('useGalleryData', () => {
 
     const gallery = useGalleryData(
       () => null,
-      () => 7,
+      () => singleTag(7),
       () => 'needle',
       () => 'size',
       () => 'desc',
@@ -476,9 +477,24 @@ describe('useGalleryData', () => {
       false,
       'needle',
       undefined,
+      [],
+      [],
     );
     expect(gallery.filteredFileItems.value.map(value => value.name)).toEqual(['unmatched-name']);
     expect(gallery.tagTotalPages.value).toBe(3);
+  });
+
+  it('applies combined filters to each request and keeps the full result count', async () => {
+    apiMock.getItems.mockResolvedValue({ ...page([item({})]), totalElements: 430, totalPages: 3 });
+    const gallery = useGalleryData(
+      () => null, () => ({ all: [1, 3], any: [5, 7], exclude: [10] }),
+      () => 'keyword', () => 'date', () => 'desc',
+    );
+    await gallery.loadAll();
+    await gallery.gotoTagPage(2);
+    expect(apiMock.getItems).toHaveBeenLastCalledWith(2, 200, [1, 3], 'fileModifiedAt', 'desc',
+      undefined, undefined, false, 'keyword', undefined, [5, 7], [10]);
+    expect(gallery.tagTotalCount.value).toBe(430);
   });
 
   it('asks the backend for descending open-count order in frequent tag mode', async () => {
@@ -487,7 +503,7 @@ describe('useGalleryData', () => {
 
     const gallery = useGalleryData(
       () => null,
-      () => 7,
+      () => singleTag(7),
       () => '',
       () => 'name',
       () => 'asc',
@@ -507,6 +523,8 @@ describe('useGalleryData', () => {
       false,
       undefined,
       true,
+      [],
+      [],
     );
   });
 
@@ -523,7 +541,7 @@ describe('useGalleryData', () => {
 
     const gallery = useGalleryData(
       () => 'C:/Library',
-      () => undefined,
+      () => null,
       () => '',
       () => 'name',
       () => 'asc',
@@ -547,7 +565,7 @@ describe('useGalleryData', () => {
 
     const gallery = useGalleryData(
       () => 'C:/Library',
-      () => undefined,
+      () => null,
       () => '',
       () => 'name',
       () => 'asc',
@@ -572,7 +590,7 @@ describe('useGalleryData', () => {
 
     const gallery = useGalleryData(
       () => 'C:/Library',
-      () => undefined,
+      () => null,
       () => '',
       () => 'name',
       () => 'asc',

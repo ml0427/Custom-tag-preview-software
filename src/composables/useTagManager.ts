@@ -1,6 +1,7 @@
 import { ref } from 'vue';
 import { api, type Tag } from '../api';
 import { splitTagInput } from '../utils/tagUtils';
+import { useTagShortcuts } from './useTagShortcuts';
 import { useToast } from './useToast';
 
 interface TagManagerOptions {
@@ -11,6 +12,7 @@ interface TagManagerOptions {
 }
 
 export function useTagManager(options: TagManagerOptions) {
+    const { rememberTag } = useTagShortcuts();
     const { show: showToast } = useToast();
     const localTags = ref<Tag[]>([]);
     const tagInput = ref('');
@@ -48,6 +50,7 @@ export function useTagManager(options: TagManagerOptions) {
                 const tag = existing ?? await api.createTag(name);
                 if (localTags.value.some(t => t.id === tag.id)) continue;
                 await options.addTag(entityId, tag.id);
+                rememberTag(tag.id);
                 localTags.value = [...localTags.value, tag];
             } catch (e) {
                 showToast('新增標籤失敗: ' + String(e), 'error');
@@ -64,6 +67,7 @@ export function useTagManager(options: TagManagerOptions) {
         showSuggestions.value = false;
         try {
             await options.addTag(entityId, tag.id);
+            rememberTag(tag.id);
             localTags.value = [...localTags.value, tag];
             options.onUpdated?.();
         } catch (e) {

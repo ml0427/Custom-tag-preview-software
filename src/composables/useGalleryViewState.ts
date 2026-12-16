@@ -2,6 +2,13 @@ import { reactive, ref, watch } from 'vue';
 
 const VALID_SORT_BY = ['name', 'size', 'date'] as const;
 const VALID_SORT_DIR = ['asc', 'desc'] as const;
+export const DENSITIES = { cover: '沉浸瀏覽', standard: '標準瀏覽', organize: '資料整理' } as const;
+export type Density = keyof typeof DENSITIES;
+export function readCoverSize(value: string | null) {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 100 && n <= 300 ? n : 150;
+}
+
 const VALID_VIEW_MODE = ['list', 'grid'] as const;
 
 type SortBy = typeof VALID_SORT_BY[number];
@@ -11,7 +18,7 @@ type ViewMode = typeof VALID_VIEW_MODE[number];
 export interface GalleryScrollContextInput {
   viewMode: ViewMode;
   sourcePath: string | null;
-  selectedTagId: number | null | undefined;
+  tagFilterKey: string | null;
   tagPage?: number;
   sortBy: SortBy;
   sortDir: SortDir;
@@ -24,7 +31,7 @@ const galleryScrollPositions = reactive(new Map<string, number>());
 export const buildGalleryScrollContextKey = ({
   viewMode,
   sourcePath,
-  selectedTagId,
+  tagFilterKey,
   tagPage,
   sortBy,
   sortDir,
@@ -32,8 +39,8 @@ export const buildGalleryScrollContextKey = ({
   search,
 }: GalleryScrollContextInput): string => JSON.stringify({
   viewMode,
-  scope: selectedTagId != null
-    ? { type: 'tag', id: selectedTagId, page: tagPage ?? 0 }
+  scope: tagFilterKey != null
+    ? { type: 'tag', filter: tagFilterKey, page: tagPage ?? 0 }
     : { type: 'source', path: sourcePath ?? '' },
   sortBy,
   sortDir,
@@ -73,6 +80,10 @@ export function useGalleryViewState(viewStateKey: string) {
   const viewMode = ref<ViewMode>(
     readStoredValue(`${storagePrefix}:view-mode`, VALID_VIEW_MODE, 'grid')
   );
+  const density = ref<Density>(readStoredValue(storagePrefix + ':density', ['cover', 'standard', 'organize'] as const, 'standard'));
+  const coverSize = ref(readCoverSize(localStorage.getItem(storagePrefix + ':cover-size')));
+  watch(density, mode => localStorage.setItem(storagePrefix + ':density', mode));
+  watch(coverSize, size => localStorage.setItem(storagePrefix + ':cover-size', String(size)));
   const frequentMode = ref(
     readStoredBoolean(`${storagePrefix}:frequent-mode`, false)
   );
@@ -104,6 +115,8 @@ export function useGalleryViewState(viewStateKey: string) {
     sortBy,
     sortDir,
     viewMode,
+    density,
+    coverSize,
     frequentMode,
     gallerySearch,
     getScrollTop,

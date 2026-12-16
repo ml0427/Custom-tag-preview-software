@@ -36,6 +36,16 @@ describe('api', () => {
     });
   });
 
+  it('forwards optional union and exclusion groups and sends one batch operation', async () => {
+    await api.getItems(2, 200, [1], 'name', 'asc', undefined, undefined, false, '詞', true, [2, 3], [4]);
+    expect(invokeMock).toHaveBeenCalledWith('get_items', expect.objectContaining({
+      tagIds: [1], anyTagIds: [2, 3], excludeTagIds: [4], search: '詞', frequentOnly: true,
+    }));
+    invokeMock.mockResolvedValueOnce(2);
+    await expect(api.setItemsTag([11, 12], 7, false)).resolves.toBe(2);
+    expect(invokeMock).toHaveBeenCalledWith('set_items_tag', { itemIds: [11, 12], tagId: 7, add: false });
+  });
+
   it('can request missing items for reconciliation views', async () => {
     invokeMock.mockResolvedValueOnce({
       content: [],

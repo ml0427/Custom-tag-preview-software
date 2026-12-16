@@ -8,14 +8,17 @@ import { useThumbnailLoader } from '../composables/useThumbnailLoader';
 import { useFolderRuleActions } from '../composables/useFolderRuleActions';
 import { isReadableFileItem } from '../utils/readableItem';
 import { pathKey } from '../utils/pathKey';
-import { DEFAULT_GRID_INFO_HEIGHT, useVirtualGrid } from '../composables/useVirtualGrid';
+import type { Density } from '../composables/useGalleryViewState';
+import { gridInfoHeight, useVirtualGrid } from '../composables/useVirtualGrid';
 import ThumbnailCard from './ThumbnailCard.vue';
 
 const props = defineProps<{
   items: FileItem[];
+  coverSize: number;
+  density: Density;
   itemByPath: Map<string, Item>;
   selectedItemPath: string | null;
-  selectedPaths?: string[];
+  selectedPaths: string[];
   searchQuery?: string;
   scrollStateKey?: string;
   initialScrollTop?: number;
@@ -32,6 +35,7 @@ const emit = defineEmits<{
   (e: 'detail', item: FileItem): void;
   (e: 'rename', item: FileItem, newName: string): void;
   (e: 'delete', item: FileItem): void;
+  (e: 'deleteSelection'): void;
   (e: 'metadataLookup', item: FileItem): void;
   (e: 'editRules', item: FileItem): void;
   (e: 'rulesApplied'): void;
@@ -74,7 +78,11 @@ const MAX_ARCHIVE_PAGE_COUNT_LOADS = 4;
 const outerRef = ref<HTMLElement | null>(null);
 const cardRefs = ref<Record<string, any>>({});
 const virtualItems = computed(() => props.items);
-const virtualGrid = useVirtualGrid(virtualItems, outerRef, { gap: 14, overscanRows: 2 });
+const infoHeight = computed(() => gridInfoHeight(props.density));
+const virtualGrid = useVirtualGrid(virtualItems, outerRef, {
+  gap: 14, paddingInline: 4, overscanRows: 2,
+  coverSize: () => props.coverSize, infoHeight: () => infoHeight.value,
+});
 const virtualColumnCount = virtualGrid.columnCount;
 const virtualRowHeight = virtualGrid.rowHeight;
 const virtualVisibleItems = virtualGrid.visibleItems;
@@ -125,7 +133,11 @@ const restoreScrollPosition = () => {
   resetObserverAndRestoreScroll();
 };
 
+// Reuse the item (not the rounded row) across a continuous slider drag.
+let resizeAnchor: number | null = null;
+let resizedScrollTop = -1;
 const handleOuterScroll = (event: Event) => {
+  if ((event.target as HTMLElement).scrollTop !== resizedScrollTop) resizeAnchor = null;
   virtualGrid.setScrollTop((event.target as HTMLElement).scrollTop);
   if (!props.scrollStateKey) return;
   emit('scrollPositionChange', props.scrollStateKey, (event.target as HTMLElement).scrollTop);
@@ -208,7 +220,7 @@ const shouldLoadThumb = (item: FileItem) =>
   !item.isDir && !thumbUrls.has(item.path) && !thumbLoading.has(item.path);
 
 const shouldLoadArchivePageCount = (item: FileItem) =>
-  canLoadArchivePageCount(item)
+  props.density === 'organize' && canLoadArchivePageCount(item)
   && !archivePageCounts.has(item.path)
   && !archivePageCountLoading.has(item.path);
 
@@ -269,13 +281,12 @@ const registerCard = (el: Element | null, item: FileItem) => {
     cardElements.delete(item.path);
   }
 
-  if (!el || item.isDir) {
+  if (!el) {
     delete cardRefs.value[item.path];
     return;
   }
   cardElements.set(item.path, { el, item });
-  virtualGrid.observeRowElement(el);
-  observeCard(el, item);
+  if (!item.isDir) observeCard(el, item);
 };
 
 const resetObserver = () => {
@@ -340,10 +351,25 @@ watch(() => ({ items: props.items, itemByPath: props.itemByPath }), ({ items }) 
 }, { immediate: true });
 
 watch(() => props.scrollStateKey, (_nextKey, previousKey) => {
+  resizeAnchor = null;
   emitCurrentScrollPosition(previousKey);
   resetObserverAndRestoreScroll();
 });
 
+// Retain the first visible item when changing cover size or information density.
+watch([virtualColumnCount, virtualRowHeight], ([cols, pitch], [previousCols, previousPitch]) => {
+  const outer = outerRef.value;
+  if (!outer?.clientWidth || !outer.scrollTop) return;
+  resizeAnchor ??= Math.floor(outer.scrollTop / previousPitch) * previousCols;
+  const next = Math.floor(resizeAnchor / cols) * pitch;
+  virtualGrid.setScrollTop(next);
+  nextTick(() => {
+    outer.scrollTop = next;
+    resizedScrollTop = outer.scrollTop;
+    emitCurrentScrollPosition();
+  });
+});
+watch(() => props.density, () => nextTick(resetObserver));
 onMounted(resetObserverAndRestoreScroll);
 onBeforeUnmount(() => {
   emitCurrentScrollPosition();
@@ -368,9 +394,36 @@ const { applyRulesForItem } = useFolderRuleActions(
   () => emit('rulesApplied')
 );
 
-const selectedSet = computed(() => new Set(props.selectedPaths ?? []));
-const isSelected = (item: FileItem) => selectedSet.value.has(item.path) || item.path === props.selectedItemPath;
+const selectedSet = computed(() => new Set(props.selectedPaths));
+const isSelected = (item: FileItem) => selectedSet.value.has(item.path);
 const canRead = (item: FileItem) => isReadableFileItem(item, getDbItem(item, props.itemByPath));
+
+const handleKeydown = (event: KeyboardEvent) => {
+  if (event.target !== outerRef.value || !props.items.length) return;
+  const idx = props.items.findIndex(item => item.path === props.selectedItemPath);
+  const cols = virtualColumnCount.value;
+  const moves: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -cols, ArrowDown: cols };
+  const delta = moves[event.key];
+  if (typeof delta === 'number') {
+    event.preventDefault();
+    const next = idx < 0 ? 0 : Math.max(0, Math.min(idx + delta, props.items.length - 1));
+    const item = props.items[next];
+    emit('click', item, new MouseEvent('click', { shiftKey: event.shiftKey }));
+    // The user may have scrolled far enough that the focused row is unmounted.
+    if (outerRef.value && !cardElements.has(item.path)) {
+      outerRef.value.scrollTop = Math.floor(next / cols) * virtualRowHeight.value;
+      virtualGrid.setScrollTop(outerRef.value.scrollTop);
+    }
+    nextTick(() => cardElements.get(item.path)?.el.scrollIntoView({ block: 'nearest' }));
+  } else if (idx >= 0 && event.key === 'Enter') {
+    event.preventDefault();
+    emit('dblclick', props.items[idx]);
+  } else if (idx >= 0 && event.key === 'Delete' && !event.repeat) {
+    event.preventDefault();
+    if (props.selectedPaths.length > 1) emit('deleteSelection');
+    else emit('delete', props.items[idx]);
+  }
+};
 
 const startRenameCtx = () => {
   const item = contextMenu.value.item;
@@ -381,14 +434,14 @@ const startRenameCtx = () => {
 </script>
 
 <template>
-  <div class="thumb-grid-outer" ref="outerRef" @scroll.passive="handleOuterScroll" @contextmenu.prevent>
+  <div class="thumb-grid-outer" ref="outerRef" tabindex="0" role="listbox" aria-label="封面" aria-multiselectable="true" @keydown="handleKeydown" @scroll.passive="handleOuterScroll" @contextmenu.prevent>
     <div class="thumb-grid-spacer" :style="{ height: virtualTopSpacerHeight + 'px' }" aria-hidden="true"></div>
     <div
       class="thumb-grid"
       :style="{
         gridTemplateColumns: `repeat(${virtualColumnCount}, minmax(0, 1fr))`,
         '--thumb-cell-height': `${virtualRowHeight - 14}px`,
-        '--thumb-info-height': `${DEFAULT_GRID_INFO_HEIGHT}px`,
+        '--thumb-info-height': infoHeight + 'px',
       }"
     >
       <div
@@ -403,6 +456,8 @@ const startRenameCtx = () => {
           :item="item"
           :dbItem="getDbItem(item, itemByPath) ?? undefined"
           :isSelected="isSelected(item)"
+          :density="density"
+          :class="{ current: item.path === selectedItemPath }"
           :coverUrl="thumbUrls.get(item.path) ?? null"
           :showCover="!!thumbUrls.get(item.path)"
           :icon="getIcon(item, itemByPath)"
@@ -454,10 +509,16 @@ const startRenameCtx = () => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 14px 2px 24px;
   box-sizing: border-box;
   background: var(--surface-canvas);
   container-type: inline-size;
+}
+
+.thumb-grid-outer:focus-visible :deep(.thumb-card.current .thumb-cover) {
+  outline-offset: 2px;
+  outline: 2px dashed var(--accent);
 }
 
 .thumb-grid-outer::-webkit-scrollbar { width: 8px; }
@@ -487,26 +548,6 @@ const startRenameCtx = () => {
 
 .thumb-grid-cell :deep(.thumb-card) {
   height: 100%;
-}
-
-@container (min-width: 642px) {
-  .thumb-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-}
-
-@container (min-width: 970px) {
-  .thumb-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-}
-
-@container (min-width: 1298px) {
-  .thumb-grid { grid-template-columns: repeat(8, minmax(0, 1fr)); }
-}
-
-@container (min-width: 1626px) {
-  .thumb-grid { grid-template-columns: repeat(10, minmax(0, 1fr)); }
-}
-
-@container (min-width: 1954px) {
-  .thumb-grid { grid-template-columns: repeat(12, minmax(0, 1fr)); }
 }
 
 .context-menu {

@@ -124,7 +124,7 @@ const mainItems: Array<{
 }
 .icon-container { display: grid; place-items: center; }
 .activity-label {
-  font-size: 0.6875rem;
+  font-size: max(12px, 0.75rem);
   font-weight: 500;
   line-height: 1.25;
   white-space: nowrap;

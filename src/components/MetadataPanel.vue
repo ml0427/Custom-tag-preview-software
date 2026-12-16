@@ -85,7 +85,7 @@ const tagStyle = (color?: string | null) => {
 
 .section-label {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.12em;
   text-transform: uppercase;

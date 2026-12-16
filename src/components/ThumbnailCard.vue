@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { ref, nextTick } from 'vue';
+import { computed, ref, nextTick } from 'vue';
 import { type Item, type FileItem } from '../api';
+import type { Density } from '../composables/useGalleryViewState';
+import { formatSize } from '../utils/format';
 import AppIcon from './AppIcon.vue';
 
 const props = defineProps<{
   item: FileItem;
   dbItem?: Item;
   isSelected: boolean;
+  density: Density;
   coverUrl: string | null;
   showCover: boolean;
   icon: string;
@@ -53,13 +56,17 @@ const highlightText = (text: string): string => {
   return text.replace(new RegExp(`(${escaped})`, 'gi'), '<mark>$1</mark>');
 };
 
-const tags = props.dbItem?.tags ?? [];
+const tags = computed(() => props.dbItem?.tags ?? []);
 </script>
 
 <template>
   <div
     class="thumb-card archive-card"
-    :class="{ selected: isSelected }"
+    :class="{ selected: isSelected, immersive: density === 'cover' }"
+    :title="item.name"
+    role="option"
+    :aria-selected="isSelected"
+    :aria-label="item.name"
     @click="emit('click', $event)"
     @dblclick="emit('dblclick')"
     @contextmenu.prevent.stop="emit('contextmenu', $event)"
@@ -89,10 +96,10 @@ const tags = props.dbItem?.tags ?? [];
         <AppIcon name="panel-right" :size="14" />
         <span>詳情</span>
       </button>
-      <div v-if="typeColor" class="thumb-color-bar" :style="{ background: typeColor }"></div>
+      <div v-if="typeColor && density !== 'cover'" class="thumb-color-bar" :style="{ background: typeColor }"></div>
     </div>
 
-    <div class="thumb-info">
+    <div v-if="density !== 'cover' || editing" class="thumb-info">
       <div v-if="editing" class="thumb-rename-wrap">
         <input
           v-model="editName"
@@ -105,15 +112,19 @@ const tags = props.dbItem?.tags ?? [];
       </div>
       <div v-else class="thumb-name" :title="item.name" v-html="highlightText(item.name)"></div>
 
-      <div class="thumb-meta">
-        <span class="thumb-type">{{ typeLabel }}</span>
-        <span v-if="pageCount && pageCount > 0" class="thumb-badge">{{ pageCount }} 頁</span>
-        <span v-if="showOpenCount && openCount && openCount > 0" class="thumb-badge thumb-open-count">使用 {{ openCount }} 次</span>
-        <div class="thumb-tags" v-if="tags.length > 0">
-          <span v-for="tag in tags.slice(0, 2)" :key="tag.id" class="mini-tag">{{ tag.name }}</span>
-          <span v-if="tags.length > 2" class="tag-more">+{{ tags.length - 2 }}</span>
-        </div>
+      <div v-if="density === 'organize'" class="thumb-meta">
+        <span v-if="typeLabel" class="thumb-type">{{ typeLabel }}</span>
+        <span v-if="!item.isDir">{{ item.fileSize === 0 ? '0 B' : formatSize(item.fileSize ?? 0) }}</span>
       </div>
+      <div v-if="density === 'organize'" class="thumb-meta">
+        <span v-if="pageCount && pageCount > 0" class="thumb-badge">{{ pageCount }} 頁</span>
+        <span class="thumb-open-count">使用 {{ openCount ?? 0 }} 次</span>
+      </div>
+      <div class="thumb-tags" v-if="tags.length > 0">
+        <span v-for="tag in tags.slice(0, 2)" :key="tag.id" :title="tag.name" class="mini-tag">{{ tag.name }}</span>
+        <span v-if="tags.length > 2" class="tag-more">+{{ tags.length - 2 }}</span>
+      </div>
+      <span v-if="density === 'standard' && showOpenCount && openCount && openCount > 0" class="frequent-count">使用 {{ openCount }} 次</span>
     </div>
   </div>
 </template>
@@ -225,7 +236,7 @@ const tags = props.dbItem?.tags ?? [];
   border-radius: 6px;
   background: var(--surface-panel);
   color: var(--content-primary);
-  font-size: 0.78rem;
+  font-size: max(13px, 0.78rem);
   font-weight: 600;
   cursor: pointer;
   opacity: 0;
@@ -255,7 +266,7 @@ const tags = props.dbItem?.tags ?? [];
 .thumb-info {
   height: var(--thumb-info-height, 74px);
   min-height: var(--thumb-info-height, 74px);
-  padding: 9px 2px 0;
+  padding: 8px 2px 0;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -276,66 +287,58 @@ const tags = props.dbItem?.tags ?? [];
 
 .thumb-meta {
   display: flex;
+  min-width: 0;
   align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--content-secondary);
+  line-height: 1.4;
+  white-space: nowrap;
 }
-
-.thumb-type {
-  font-family: var(--font-mono);
-  font-size: 9px;
-  color: var(--text-secondary);
-  background: var(--bg-overlay-soft);
-  padding: 1px 5px;
-  border-radius: 3px;
-  flex-shrink: 0;
+.thumb-type, .thumb-meta span { overflow: hidden; text-overflow: ellipsis; }
+.thumb-open-count { color: var(--accent); }
+.frequent-count {
+  position: absolute;
+  top: 8px;
+  left: 6px;
+  font-size: 12px;
+  background: var(--surface-panel);
+  color: var(--content-primary);
+  border-radius: var(--radius-sm);
+  padding: 2px 5px;
 }
-
-.thumb-badge {
-  font-family: var(--font-mono);
-  font-size: 9px;
-  color: var(--text-secondary);
-  background: var(--bg-overlay-soft);
-  padding: 1px 5px;
-  border-radius: 3px;
-  flex-shrink: 0;
+.immersive .thumb-info {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: auto;
+  padding: 6px;
+  background: var(--surface-panel);
 }
-
-.thumb-open-count {
-  color: var(--accent);
-  background: var(--accent-bg-subtle);
-}
+.immersive:has(.thumb-rename-wrap) .thumb-details-action { display: none; }
+.thumb-card:focus-within .thumb-cover { box-shadow: var(--ring-focus); }
 
 .thumb-tags { display: flex; gap: 4px; align-items: center; flex-wrap: nowrap; overflow: hidden; }
 
 .mini-tag {
   font-family: var(--font-jp);
-  font-size: 10px;
+  font-size: 12px;
   padding: 1px 5px 2px;
   border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
+  display: block;
   white-space: nowrap;
   max-width: 70px;
   overflow: hidden;
   text-overflow: ellipsis;
   background: var(--accent-bg-subtle);
-  border: 1px solid var(--accent-border);
+  border: 0;
   color: var(--accent);
 }
 
-.mini-tag::before {
-  content: '';
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0.6;
-  flex-shrink: 0;
-}
-
-.tag-more { font-size: 0.68rem; color: var(--text-tertiary); flex-shrink: 0; }
+.tag-more { font-size: max(11px, 0.72rem); color: var(--text-tertiary); flex-shrink: 0; }
 
 .thumb-rename-wrap { padding: 2px 0; }
 .grid-rename-input {

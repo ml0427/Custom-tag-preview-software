@@ -18,6 +18,7 @@ const emit = defineEmits<{
     (e: 'updated'): void
     (e: 'tagsChanged'): void
     (e: 'deleted'): void
+    (e: 'quickTags'): void
     (e: 'close'): void
 }>();
 
@@ -153,8 +154,8 @@ const openItem = async () => {
             />
 
             <div class="pane-footer inspector-actions">
-                <button class="footer-btn btn-edit" @click="activeTab = activeTab === 'edit' ? 'info' : 'edit'">
-                  {{ activeTab === 'edit' ? '資訊' : '編輯' }}
+                <button class="footer-btn" @click="emit('quickTags')">
+                  <AppIcon name="tag" :size="14" /> 快速貼標
                 </button>
                 <button v-if="item.itemType === 'file'" class="footer-btn btn-open" @click="openItem">
                     <AppIcon name="play" :size="14" /> 開啟
@@ -172,7 +173,7 @@ const openItem = async () => {
 
 <style scoped>
 .preview-pane {
-    width: 300px;
+    width: 100%;
     height: 100%;
     background: var(--surface-panel);
     border-left: 1px solid var(--line-default);
@@ -286,7 +287,7 @@ const openItem = async () => {
     background: transparent;
     color: var(--text-secondary);
     padding: 7px 8px;
-    font-size: 0.78rem;
+    font-size: max(13px, 0.82rem);
     cursor: pointer;
     transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
@@ -325,23 +326,6 @@ const openItem = async () => {
     align-items: center;
     justify-content: center;
     gap: 6px;
-}
-
-@media (max-width: 1279px) {
-    .inspector-panel { max-width: 340px; }
-}
-
-@media (max-width: 959px) {
-    .inspector-panel {
-        position: fixed;
-        top: 0;
-        right: 0;
-        bottom: 0;
-        z-index: 320;
-        width: min(360px, calc(100vw - 60px)) !important;
-        min-width: 0 !important;
-        box-shadow: var(--shadow-modal);
-    }
 }
 
 .footer-btn:hover {

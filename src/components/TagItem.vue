@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import { type Tag } from '../api';
+import type { TagGroup } from '../utils/galleryFilters';
 import { normalizeHex } from '../utils/color';
 import TagColorPicker from './TagColorPicker.vue';
 
 const props = defineProps<{
   tag: Tag;
   count?: number;
-  isSelected: boolean;
+  group?: TagGroup;
   isColorPickerOpen: boolean;
 }>();
 
@@ -43,7 +44,7 @@ const tagStyle = (color?: string | null) => {
 </script>
 
 <template>
-  <li :class="{ active: isSelected }">
+  <li :class="{ active: !!group }">
     <template v-if="editing">
       <div class="tag-edit-row">
         <input
@@ -67,10 +68,12 @@ const tagStyle = (color?: string | null) => {
         @click.stop="emit('toggleColorPicker')"
         title="設定顏色"
       ></span>
-      <span class="tag-name" @click="emit('select', tag.id)" :style="tagStyle(tag.color)">
-        {{ tag.name }}
+      <button class="tag-name" type="button" :aria-pressed="!!group" :title="tag.name"
+        @click="emit('select', tag.id)" :style="tagStyle(tag.color)">
+        <span v-if="group" class="group-mark" :class="{ exclude: group === 'exclude' }">{{ group === 'all' ? '全部' : group === 'any' ? '任一' : '排除' }}</span>
+        <span class="tag-label">{{ tag.name }}</span>
         <span v-if="count" class="tag-count">({{ count }})</span>
-      </span>
+      </button>
       <div class="tag-actions">
         <button class="icon-btn" title="重新命名" @click.stop="startRename">✏️</button>
         <button class="icon-btn danger" title="刪除" @click.stop="emit('delete', tag)">🗑️</button>
@@ -121,7 +124,17 @@ li.active {
 }
 .tag-dot:hover { transform: scale(1.3); }
 
+.group-mark { flex: none; font-size: 12px; font-weight: 600; color: var(--accent); }
+.group-mark.exclude { color: var(--color-danger); }
+.tag-label { overflow: hidden; text-overflow: ellipsis; }
 .tag-name {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  padding: 2px;
+  min-width: 0;
+  cursor: pointer;
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -135,7 +148,7 @@ li.active {
 li.active .tag-count { color: var(--text-secondary); }
 
 .tag-actions { display: none; gap: 2px; flex-shrink: 0; }
-li:hover .tag-actions { display: flex; }
+li:hover .tag-actions, li:focus-within .tag-actions { display: flex; }
 
 .icon-btn {
   background: transparent;

@@ -4,10 +4,19 @@ import { type Tag } from '../api';
 import { useToast } from '../composables/useToast';
 import { useTags } from '../composables/useTags';
 import TagItem from './TagItem.vue';
-import { normalizeHex } from '../utils/color';
+import { emptyFilter, groupKeys, tagGroups, toggleFilterTag, type TagFilter, type TagGroup } from '../utils/galleryFilters';
 
-const props = defineProps<{ selectedTagId: number | null }>();
-const emit = defineEmits<{ (e: 'select', tagId: number | null): void }>();
+const props = defineProps<{ filter: TagFilter }>();
+const emit = defineEmits<{
+  (e: 'update:filter', filter: TagFilter): void;
+  (e: 'changed', tags: Tag[]): void;
+}>();
+const activeGroup = ref<TagGroup>('all');
+const groupByTag = computed(() => {
+  const lookup = new Map<number, TagGroup>();
+  for (const key of groupKeys) for (const id of props.filter[key]) lookup.set(id, key);
+  return lookup;
+});
 
 const { confirm: confirmDialog } = useToast();
 const {
@@ -33,10 +42,6 @@ const hasHiddenSearchMatches = computed(() =>
   filteredTags.value.length === 0
 );
 
-const selectedTagName = computed(() =>
-  tags.value.find(tag => tag.id === props.selectedTagId)?.name ?? props.selectedTagId
-);
-
 const emptyStateTitle = computed(() => {
   if (hasHiddenSearchMatches.value) return '符合的標籤目前被隱藏';
   if (searchQuery.value.trim()) return '找不到符合的標籤';
@@ -60,25 +65,25 @@ const toggleColorPicker = (tagId: number) => {
 
 const closeColorPicker = () => { colorPickerTagId.value = null; };
 
-const chipStyle = (tagId: number) => {
-  const tag = tags.value.find(t => t.id === tagId);
-  const safe = normalizeHex(tag?.color);
-  if (!safe) return {};
-  return { background: `${safe}22`, color: safe, borderColor: `${safe}66` };
+const handleSelect = (id: number) => {
+  emit('update:filter', toggleFilterTag(props.filter, activeGroup.value, id));
 };
 
-const handleSelect = (id: number | null) => {
-  if (id === null) { emit('select', null); return; }
-  if (props.selectedTagId === id) {
-    emit('select', null);
-  } else {
-    emit('select', id);
-  }
+const handleRename = async (id: number, name: string) => {
+  await renameTag(id, name);
+  emit('changed', tags.value);
 };
+
+const handleColor = async (id: number, color: string | null) => {
+  await setTagColor(id, color);
+  emit('changed', tags.value);
+};
+
+defineExpose({ loadTags });
 
 const submitAddTag = async () => {
   const name = newTagName.value.trim();
-  if (name) await createTag(name);
+  if (name) { await createTag(name); emit('changed', tags.value); }
   isAddingTag.value = false;
   newTagName.value = '';
 };
@@ -86,9 +91,7 @@ const submitAddTag = async () => {
 const handleDeleteTag = async (tag: Tag) => {
   if (!await confirmDialog(`確定刪除標籤「${tag.name}」？`)) return;
   await deleteTag(tag.id);
-  if (props.selectedTagId === tag.id) {
-    emit('select', null);
-  }
+  emit('changed', tags.value);
 };
 
 const handleGlobalClick = (e: MouseEvent) => {
@@ -136,14 +139,15 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div v-if="selectedTagId != null" class="selected-chips">
-      <span
-        class="chip"
-        :style="chipStyle(selectedTagId!)"
-      >
-        {{ selectedTagName }}
-        <span class="chip-x" @click="handleSelect(selectedTagId!)">✕</span>
-      </span>
+    <div class="condition-group" role="group" aria-label="點選標籤時套用的條件">
+      <button v-for="key in groupKeys" :key="key" type="button"
+        :aria-pressed="activeGroup === key" @click="activeGroup = key">
+        {{ tagGroups[key] }}
+      </button>
+    </div>
+    <div class="condition-help">
+      <span>再點同組標籤可移除</span>
+      <button v-if="groupByTag.size" type="button" @click="emit('update:filter', emptyFilter())">清除標籤</button>
     </div>
 
     <ul class="tag-list" @click.stop>
@@ -156,12 +160,12 @@ onUnmounted(() => {
         :key="tag.id"
         :tag="tag"
         :count="tagCounts.get(tag.id)"
-        :isSelected="selectedTagId === tag.id"
+        :group="groupByTag.get(tag.id)"
         :isColorPickerOpen="colorPickerTagId === tag.id"
         @select="handleSelect"
-        @rename="renameTag"
+        @rename="handleRename"
         @delete="handleDeleteTag"
-        @setColor="setTagColor(tag.id, $event)"
+        @setColor="handleColor(tag.id, $event)"
         @toggleColorPicker="toggleColorPicker(tag.id)"
       />
     </ul>
@@ -172,7 +176,7 @@ onUnmounted(() => {
           v-model="newTagName"
           class="tag-rename-input"
           placeholder="新標籤名稱"
-          @keydown.enter="submitAddTag"
+          @keydown.enter="!$event.isComposing && submitAddTag()"
           @keydown.esc="isAddingTag = false"
           @blur="submitAddTag"
           autofocus
@@ -222,7 +226,7 @@ onUnmounted(() => {
   border: 1px solid var(--accent-border);
   border-radius: var(--radius-pill);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .search-box {
@@ -288,32 +292,35 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
-.selected-chips {
+.condition-group {
+  margin: 7px 12px;
+  padding: 3px;
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 6px 12px 2px;
-  flex-shrink: 0;
+  gap: 2px;
+  border-radius: var(--radius-md);
+  background: var(--surface-canvas);
 }
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  background: var(--accent-bg-strong);
-  border: 1px solid var(--accent);
-  border-radius: var(--radius-pill);
-  padding: 2px 8px;
-  font-size: 0.78rem;
-  color: var(--text-primary);
-  white-space: nowrap;
-}
-.chip-x {
+.condition-group button, .condition-help button {
+  border: none;
+  border-radius: var(--radius-sm);
+  font-family: inherit;
+  background: transparent;
+  color: var(--content-secondary);
   cursor: pointer;
-  font-size: 0.7rem;
-  opacity: 0.7;
-  line-height: 1;
 }
-.chip-x:hover { opacity: 1; }
+.condition-group button { flex: 1 0 auto; min-height: 30px; padding-inline: 3px; font-size: 13px; }
+.condition-group [aria-pressed="true"] { background: var(--accent); color: var(--text-on-accent); }
+.condition-help {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  color: var(--content-secondary);
+  font-size: 12px;
+  padding: 0 13px 9px;
+}
+.condition-help button { font-size: inherit; color: var(--accent); padding: 2px; }
+.condition-help button:hover { text-decoration: underline; }
 
 .search-input {
   width: 100%;

@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted } from 'vue'
+import { computed, nextTick, ref, onMounted, onUnmounted } from 'vue'
 import { api, type Tag } from './api'
+import { emptyFilter, retainTags, singleTag } from './utils/galleryFilters'
 import { useToast } from './composables/useToast'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useItemTypes } from './composables/useItemTypes'
@@ -23,10 +24,12 @@ onMounted(() => {
 })
 
 const activePanel = ref<string | null>(null)
-const selectedTagId = ref<number | null>(null)
+const tagFilter = ref(emptyFilter())
+const tagsVisited = ref(false)
+const sourcePanel = ref<InstanceType<typeof SourcePanel> | null>(null)
+const tagSidebar = ref<InstanceType<typeof TagSidebar> | null>(null)
 const selectedSourcePath = ref<string | null>(null)
 const allTags = ref<Tag[]>([])
-const tagSidebarRefreshKey = ref(0)
 const workspaceGalleryRef = ref<InstanceType<typeof ItemGallery> | null>(null)
 const tagGalleryRef = ref<InstanceType<typeof ItemGallery> | null>(null)
 const lastMainView = ref<'workspace' | 'tags'>('workspace')
@@ -37,16 +40,33 @@ const handleActivitySelect = (id: string) => {
   activePanel.value = activePanel.value === id ? null : id
   if (activePanel.value === 'workspace' || activePanel.value === 'tags') {
     lastMainView.value = activePanel.value
+    if (activePanel.value === 'tags') tagsVisited.value = true
   }
 }
 
-const handleTagSelect = (tagId: number | null) => {
-  selectedTagId.value = tagId
+const openSidebar = (view: 'tags' | 'workspace') => {
+  if (view === 'tags') tagsVisited.value = true
+  lastMainView.value = view
+  activePanel.value = view
 }
 
-const handleJumpToTag = (tagId: number) => {
-  selectedTagId.value = tagId
-  activePanel.value = 'tags'
+const dismissNarrowSidebar = () => {
+  if (window.innerWidth < 960 && (activePanel.value === 'tags' || activePanel.value === 'workspace')) {
+    activePanel.value = null
+  }
+}
+
+const addFirstSource = async () => {
+  openSidebar('workspace')
+  await nextTick()
+  await sourcePanel.value?.handleAddSource()
+}
+
+const handleJumpToTag = async (tagId: number) => {
+  tagFilter.value = singleTag(tagId)
+  openSidebar('tags')
+  await nextTick()
+  tagGalleryRef.value?.clearSearch()
 }
 
 const handleEditRules = (ruleName?: string) => {
@@ -54,7 +74,7 @@ const handleEditRules = (ruleName?: string) => {
   activePanel.value = 'settings'
 }
 
-const handleGalleryItemUpdated = async () => {
+const handleGalleryItemUpdated = () => {
   workspaceGalleryRef.value?.refresh()
   tagGalleryRef.value?.refresh()
 }
@@ -70,14 +90,16 @@ const loadInitialSource = async () => {
   }
 }
 
-const handleTagsChanged = async () => {
-  const tags = await api.getTags()
+const handleSidebarChanged = (tags: Tag[]) => {
   allTags.value = tags
-  if (selectedTagId.value != null && !tags.some(tag => tag.id === selectedTagId.value)) {
-    selectedTagId.value = null
-  }
-  tagSidebarRefreshKey.value += 1
-  tagGalleryRef.value?.refresh()
+  tagFilter.value = retainTags(tagFilter.value, tags)
+  handleGalleryItemUpdated()
+}
+
+const handleTagsChanged = async () => {
+  await loadGlobalTags()
+  tagFilter.value = retainTags(tagFilter.value, allTags.value)
+  await tagSidebar.value?.loadTags()
 }
 
 const { load: loadItemTypes } = useItemTypes()
@@ -148,21 +170,23 @@ onUnmounted(() => {
       <aside v-if="activePanel && activePanel !== 'file-health' && activePanel !== 'settings'" class="context-sidebar">
         <TagSidebar
           v-if="activePanel === 'tags'"
-          :key="tagSidebarRefreshKey"
-          :selectedTagId="selectedTagId"
-          @select="handleTagSelect"
+          ref="tagSidebar"
+          v-model:filter="tagFilter"
+          @changed="handleSidebarChanged"
         />
         <SourcePanel
           v-else-if="activePanel === 'workspace'"
+          ref="sourcePanel"
           :selectedPath="selectedSourcePath"
           @select="(path) => { selectedSourcePath = path; }"
+          @sourcesChanged="loadGlobalTags(); tagGalleryRef?.refresh()"
           @folderCreated="() => { workspaceGalleryRef?.refresh(); tagGalleryRef?.refresh(); loadGlobalTags(); }"
           @editRules="handleEditRules"
         />
       </aside>
     </transition>
 
-    <main class="content-stage">
+    <main class="content-stage" @pointerdown="dismissNarrowSidebar">
       <FileHealthView v-if="activePanel === 'file-health'" :sourcePath="selectedSourcePath" />
       <SettingsPanel
         v-else-if="activePanel === 'settings'"
@@ -176,6 +200,7 @@ onUnmounted(() => {
           v-show="activePanel === 'workspace' || (!activePanel && lastMainView === 'workspace')"
           ref="workspaceGalleryRef"
           viewStateKey="workspace"
+          @addSource="addFirstSource"
           :sourcePath="selectedSourcePath"
           :allTags="allTags"
           @itemUpdated="handleGalleryItemUpdated"
@@ -187,16 +212,19 @@ onUnmounted(() => {
           @editRules="handleEditRules"
         />
         <ItemGallery
+          v-if="tagsVisited"
           v-show="activePanel === 'tags' || (!activePanel && lastMainView === 'tags')"
           ref="tagGalleryRef"
           viewStateKey="tags"
           :sourcePath="null"
-          :selectedTagId="selectedTagId"
+          v-model:tagFilter="tagFilter"
+          @addSource="addFirstSource"
+          @openTags="openSidebar('tags')"
           :allTags="allTags"
           @itemUpdated="handleGalleryItemUpdated"
           @itemDeleted="handleGalleryItemUpdated"
           @tagsChanged="handleTagsChanged"
-          @navigateDir="(path) => { selectedSourcePath = path; activePanel = 'workspace'; }"
+          @navigateDir="(path) => { selectedSourcePath = path; openSidebar('workspace'); }"
           @jumpToTag="handleJumpToTag"
           @openFileHealth="activePanel = 'file-health'"
           @editRules="handleEditRules"
