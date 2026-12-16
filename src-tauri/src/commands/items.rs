@@ -124,6 +124,64 @@ async fn query_items(
     Ok(Page { content: items, total_pages: (total + size - 1) / size, total_elements: total, number: page, size })
 }
 
+// Directory browsing and change detection only need direct children. Keyset
+// paging keeps large folders bounded without re-sorting or counting a whole tree.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryPage {
+    content: Vec<Item>,
+    next_after_id: Option<i64>,
+}
+
+const DIRECTORY_PAGE_SIZE: usize = 1000;
+
+#[tauri::command]
+pub async fn get_directory_items(
+    path: String,
+    after_id: Option<i64>,
+    pool: State<'_, SqlitePool>,
+) -> Result<DirectoryPage, String> {
+    query_directory_items(&pool, &path, after_id).await
+}
+
+async fn query_directory_items(
+    pool: &SqlitePool,
+    path: &str,
+    after_id: Option<i64>,
+) -> Result<DirectoryPage, String> {
+    if path.is_empty() {
+        return Err("工作目錄不可為空".into());
+    }
+
+    // Compare a literal prefix including its separator. Do not exclude missing
+    // entries: a missing child must still be available to the health check.
+    let prefix = format!("{}/", path.replace('\\', "/").trim_end_matches('/'));
+    let mut rows = sqlx::query(
+        r"SELECT * FROM items
+          WHERE id > ?1
+            AND substr(replace(path, '\', '/'), 1, length(?2)) = ?2 COLLATE NOCASE
+            AND length(path) > length(?2)
+            AND instr(rtrim(substr(replace(path, '\', '/'), length(?2) + 1), '/'), '/') = 0
+          ORDER BY id LIMIT ?3",
+    )
+    .bind(after_id.unwrap_or_default())
+    .bind(prefix)
+    .bind((DIRECTORY_PAGE_SIZE + 1) as i64)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let has_more = rows.len() > DIRECTORY_PAGE_SIZE;
+    rows.truncate(DIRECTORY_PAGE_SIZE);
+    let ids: Vec<i64> = rows.iter().map(|row| row.get("id")).collect();
+    let next_after_id = if has_more { ids.last().copied() } else { None };
+    let mut tags = super::helpers::fetch_tags_for_items(pool, &ids).await?;
+    let content = rows.iter().zip(ids)
+        .map(|(row, id)| read_item_from_row(row, tags.remove(&id).unwrap_or_default()))
+        .collect();
+    Ok(DirectoryPage { content, next_after_id })
+}
+
 #[tauri::command]
 pub async fn get_item(id: i64, pool: State<'_, SqlitePool>) -> Result<Item, String> {
     let row = sqlx::query("SELECT * FROM items WHERE id = ?")
@@ -303,6 +361,55 @@ fn build_renamed_path(old_path: &std::path::Path, name: &str, item_type: &str) -
 #[cfg(test)]
 mod query_tests {
     use super::*;
+    #[tokio::test]
+    async fn directory_pages_only_include_direct_children_even_if_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = db::init_db(dir.path()).await.unwrap();
+        let row = |path, kind| db::insert_item(&pool, path, kind, "display", None, None, "now", None);
+        let root = r"C:\Library\A_100%!照片";
+        row(root, "folder").await.unwrap();
+        let file = row("c:/LIBRARY/A_100%!照片/file.jpg", "file").await.unwrap();
+        let folder = row(r"C:\Library\A_100%!照片\child", "folder").await.unwrap();
+        row(r"C:\Library\A_100%!照片\child\nested.jpg", "file").await.unwrap();
+        row(r"C:\Library\A_100%!照片2\neighbor.jpg", "file").await.unwrap();
+        row(r"C:\Library\Ax100z!照片\wildcard.jpg", "file").await.unwrap();
+        sqlx::query("UPDATE items SET exists_on_disk=0, open_count=5 WHERE id=?")
+            .bind(file).execute(&pool).await.unwrap();
+        let tag = db::create_tag(&pool, "travel").await.unwrap();
+        change_items_tag(&pool, vec![file], tag.id, true).await.unwrap();
+
+        let page = query_directory_items(&pool, "C:/Library/A_100%!照片/", None).await.unwrap();
+        assert_eq!(page.content.iter().map(|i| i.id).collect::<Vec<_>>(), vec![file, folder]);
+        assert!(page.next_after_id.is_none());
+        assert!(!page.content[0].exists_on_disk);
+        assert_eq!(page.content[0].open_count, 5);
+        assert_eq!(page.content[0].tags[0].id, tag.id);
+        assert_eq!(query_directory_items(&pool, root, Some(file)).await.unwrap().content[0].id, folder);
+        assert!(query_directory_items(&pool, "C:/Empty", None).await.unwrap().content.is_empty());
+        assert!(query_directory_items(&pool, "", None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn directory_cursor_has_no_extra_or_skipped_page_at_the_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = db::init_db(dir.path()).await.unwrap();
+        sqlx::query(
+            "WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM n WHERE id < ?)
+             INSERT INTO items(id, path, name) SELECT id*2, 'C:/item' || id, id FROM n"
+        ).bind(DIRECTORY_PAGE_SIZE as i64).execute(&pool).await.unwrap();
+        let exact = query_directory_items(&pool, "C:/", None).await.unwrap();
+        assert_eq!(exact.content.len(), DIRECTORY_PAGE_SIZE);
+        assert!(exact.next_after_id.is_none());
+        let last = db::insert_item(&pool, r"C:\last", "file", "last", None, None, "now", None).await.unwrap();
+        let first = query_directory_items(&pool, "c:\\", None).await.unwrap();
+        assert_eq!(first.content.len(), DIRECTORY_PAGE_SIZE);
+        assert_eq!(first.next_after_id, Some(2 * DIRECTORY_PAGE_SIZE as i64));
+        let second = query_directory_items(&pool, "C:/", first.next_after_id).await.unwrap();
+        assert_eq!(second.content.len(), 1);
+        assert_eq!(second.content[0].id, last);
+        assert!(second.next_after_id.is_none());
+    }
+
     #[tokio::test]
     async fn combined_tag_groups_filter_before_counting_and_paging() {
         let dir = tempfile::tempdir().unwrap();

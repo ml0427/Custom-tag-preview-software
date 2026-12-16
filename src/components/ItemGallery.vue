@@ -15,6 +15,7 @@ import { useTagShortcuts } from '../composables/useTagShortcuts';
 import { emptyFilter, filterIds, filterKey, toggleFilterTag, type GalleryFilter, type TagFilter } from '../utils/galleryFilters';
 import { useToast } from '../composables/useToast';
 import { useRenameTagSync } from '../composables/useRenameTagSync';
+import type { SourceStatus } from '../composables/useSources';
 import { useGalleryData } from '../composables/useGalleryData';
 import { useGallerySelection } from '../composables/useGallerySelection';
 import { buildGalleryScrollContextKey, useGalleryViewState } from '../composables/useGalleryViewState';
@@ -30,6 +31,7 @@ import { openFileAndRecord, recordOpenForPath } from '../utils/openTracking';
 
 const props = defineProps<{
   sourcePath: string | null;
+  sourceStatus?: SourceStatus;
   tagFilter?: TagFilter;
   viewStateKey?: string;
   allTags: Tag[];
@@ -38,6 +40,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'update:tagFilter', filter: TagFilter): void;
   (e: 'addSource'): void;
+  (e: 'retrySources'): void;
   (e: 'openTags'): void;
   (e: 'navigateDir', path: string): void;
   (e: 'jumpToTag', tagId: number): void;
@@ -68,6 +71,7 @@ const {
   itemByPath,
   filteredFileItems,
   loadAll,
+  refresh,
   gotoTagPage,
 } = useGalleryData(
   () => props.sourcePath,
@@ -257,8 +261,6 @@ const openReaderForFileItem = async (fileItem: FileItem): Promise<boolean> => {
   return true;
 };
 
-const refresh = () => props.tagFilter && tagPage.value ? gotoTagPage(tagPage.value) : loadAll();
-
 const recordItemOpen = async (path: string) => {
   await recordOpenForPath(path, api.recordItemOpen);
   await refresh();
@@ -417,6 +419,7 @@ const currentFilter = computed<GalleryFilter>(() => ({
   frequent: frequentMode.value,
 }));
 const activeTagIds = computed(() => filterIds(currentFilter.value.tags));
+const isSingleRequiredTag = computed(() => props.tagFilter?.all.length === 1 && activeTagIds.value.length === 1);
 const hasCollection = computed(() => !!props.sourcePath || !!props.tagFilter);
 const totalCount = computed(() => props.tagFilter ? tagTotalCount.value : fileItems.value.length);
 const totalSizeLabel = computed(() => {
@@ -439,7 +442,7 @@ const workspaceTitle = computed(() => {
     return props.sourcePath.replace(/[/\\]+$/, '').split(/[/\\]/).filter(Boolean).pop() ?? '工作目錄';
   }
   if (props.tagFilter) {
-    if (props.tagFilter.all.length === 1 && activeTagIds.value.length === 1) {
+    if (isSingleRequiredTag.value) {
       return props.allTags.find(tag => tag.id === props.tagFilter?.all[0])?.name ?? '標籤結果';
     }
     return activeTagIds.value.length ? '標籤結果' : '全部項目';
@@ -460,9 +463,8 @@ const emptyState = computed(() => {
   if (term) return { title: '找不到符合「' + term + '」的項目', hint: '試試其他關鍵字，或清除目前的篩選條件。', label: '清除篩選', action: clearFilters };
   if (frequentMode.value) return { title: '沒有符合條件的常用項目', hint: '開啟過的內容會依使用次數排列。', label: '關閉常用', action: clearSearch };
   if (props.tagFilter) {
-    const single = props.tagFilter.all.length === 1 && activeTagIds.value.length === 1;
     return {
-      title: single ? '這個標籤尚未套用到任何可顯示的項目' : activeTagIds.value.length ? '沒有符合這組標籤的項目' : '還沒有已追蹤的項目',
+      title: isSingleRequiredTag.value ? '這個標籤尚未套用到任何可顯示的項目' : activeTagIds.value.length ? '沒有符合這組標籤的項目' : '還沒有已追蹤的項目',
       hint: activeTagIds.value.length ? '可以移除部分條件，或重新選擇標籤。' : '新增工作目錄後，就可以跨目錄整理標籤。',
       label: activeTagIds.value.length ? '返回標籤列表' : '新增目錄',
       action: () => { if (activeTagIds.value.length) { clearFilters(); emit('openTags'); } else emit('addSource'); },
@@ -501,6 +503,7 @@ const closeInspector = () => {
   isPreviewOpen.value = false;
 };
 const changePage = (page: number) => {
+  if (busy.value || loadError.value || page < 0 || page >= tagTotalPages.value) return;
   clearSelection();
   return gotoTagPage(page);
 };
@@ -561,6 +564,7 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
 
         <GalleryInfoBar
           v-if="hasCollection && !loadError"
+          :loading="isLoading"
           :count="filteredFileItems.length"
           :totalCount="totalCount"
           :paged="!!tagFilter && tagTotalPages > 1"
@@ -605,7 +609,14 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
       </div>
 
       <div class="table-wrapper">
-        <div v-if="!hasCollection" class="no-workspace-state">
+        <div v-if="!hasCollection && sourceStatus === 'loading'" class="loader" role="status">
+          <h3>正在讀取工作目錄</h3>
+        </div>
+        <div v-else-if="!hasCollection && sourceStatus === 'error'" class="error-state">
+          <h3>無法讀取工作目錄</h3>
+          <button class="page-btn" @click="emit('retrySources')">重試</button>
+        </div>
+        <div v-else-if="!hasCollection" class="no-workspace-state">
           <span class="state-index"><AppIcon name="archive" :size="28" /></span>
           <h3>開始建立你的檔案庫</h3>
           <p>選擇一個工作目錄，瀏覽檔案並加上標籤。</p>
@@ -689,7 +700,7 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
         />
       </div>
 
-      <div class="status-bar" v-if="tagFilter && tagTotalPages > 1">
+      <div class="status-bar" v-if="tagFilter && !isLoading && !loadError && tagTotalPages > 1">
         <div class="pagination">
           <button class="page-btn" :disabled="busy || tagPage === 0" @click="changePage(tagPage - 1)" aria-label="上一頁">‹</button>
           <span class="page-info">{{ tagPage + 1 }} / {{ tagTotalPages }}</span>

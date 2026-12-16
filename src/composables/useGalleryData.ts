@@ -1,8 +1,8 @@
 import { ref, computed } from 'vue';
-import { api, type Item, type FileItem } from '../api';
+import { api, type DirectoryPage, type Item, type FileItem } from '../api';
 import type { TagFilter } from '../utils/galleryFilters';
 import { pathKey } from '../utils/pathKey';
-import { computeExternalChanges, type ExternalChange } from './useExternalChanges';
+import { computeExternalChanges, finishDirectoryItems, type ExternalChange } from './useExternalChanges';
 
 export type { ExternalChange, ExternalChangeKind } from './useExternalChanges';
 
@@ -18,26 +18,12 @@ type GallerySortDir = 'asc' | 'desc';
 interface GalleryLoadContext {
   generation: number;
   path: string | null;
-  filter: TagFilter | null;
   search: string;
   sortBy: GallerySortBy;
   sortDir: GallerySortDir;
   frequentMode: boolean;
 }
 
-interface ItemPageResult {
-  content: Item[];
-  page: number;
-  totalPages: number;
-  totalCount: number;
-}
-
-interface FileItemsResult {
-  content: FileItem[];
-  error: unknown | null;
-}
-
-const EXTERNAL_CHANGE_CONCURRENCY = 4;
 const nameCollator = new Intl.Collator('zh-TW', { sensitivity: 'base' });
 
 const searchableName = (name: string, isDir: boolean, query: string): string => {
@@ -55,7 +41,6 @@ export function useGalleryData(
   frequentMode: () => boolean = () => false,
 ) {
   const itemsData = ref<Item[]>([]);
-  const externalChangeItemsData = ref<Item[]>([]);
   const fileItems = ref<FileItem[]>([]);
   const isLoading = ref(false);
   const loadError = ref<string | null>(null);
@@ -65,16 +50,13 @@ export function useGalleryData(
   const tagTotalPages = ref(1);
   const tagTotalCount = ref(0);
   const TAG_PAGE_SIZE = 200;
-  const EXTERNAL_CHANGE_PAGE_SIZE = 1000;
   let loadGeneration = 0;
+  // The retry destination is not the last successfully rendered page.
+  let requestedTagPage = 0;
 
   const itemByPath = computed(() => {
-    const hasTagFilter = getFilter() != null;
     const index = new Map<string, Item>();
     for (const item of itemsData.value) index.set(pathKey(item.path), item);
-    if (!hasTagFilter) {
-      for (const item of externalChangeItemsData.value) index.set(pathKey(item.path), item);
-    }
     return index;
   });
 
@@ -150,7 +132,6 @@ export function useGalleryData(
     const context: GalleryLoadContext = {
       generation: ++loadGeneration,
       path: sourcePath(),
-      filter: getFilter(),
       search: gallerySearch().trim(),
       sortBy: sortBy(),
       sortDir: sortDir(),
@@ -158,6 +139,9 @@ export function useGalleryData(
     };
     isLoading.value = true;
     loadError.value = null;
+    tagPage.value = 0;
+    tagTotalPages.value = 1;
+    tagTotalCount.value = 0;
     externalChangesReady.value = false;
     externalChanges.value = [];
     return context;
@@ -165,219 +149,100 @@ export function useGalleryData(
 
   const isCurrent = (context: GalleryLoadContext): boolean => context.generation === loadGeneration;
 
-  const fetchFileItems = async (path: string | null): Promise<FileItemsResult> => {
-    if (!path) return { content: [], error: null };
+  const finishDirectory = async (
+    context: GalleryLoadContext, path: string, first: DirectoryPage,
+  ) => {
     try {
-      return { content: await api.listDirFiles(path), error: null };
-    } catch (error) {
-      console.error('❌ [useGalleryData] directory read error:', error);
-      return { content: [], error };
-    }
-  };
-
-  const fetchItemsPage = async (
-    context: GalleryLoadContext,
-    page = 0,
-  ): Promise<ItemPageResult> => {
-    const filter = context.filter;
-    const serverSortBy = context.filter != null
-        ? context.frequentMode
-          ? 'openCount'
-          : context.sortBy === 'size'
-            ? 'fileSize'
-            : context.sortBy === 'date'
-              ? 'fileModifiedAt'
-              : 'name'
-        : 'importAt';
-    const res = filter != null
-        ? await api.getItems(
-          page,
-          TAG_PAGE_SIZE,
-          filter.all,
-          serverSortBy,
-          context.frequentMode ? 'desc' : context.sortDir,
-          undefined,
-          undefined,
-          false,
-          context.search || undefined,
-          context.frequentMode ? true : undefined,
-          filter.any,
-          filter.exclude,
-        )
-        : await api.getItems(
-          page,
-          TAG_PAGE_SIZE,
-          undefined,
-          serverSortBy,
-          'desc',
-          context.path ?? undefined,
-        );
-    return {
-      content: res.content,
-      page,
-      totalPages: Math.max(1, res.totalPages),
-      totalCount: res.totalElements,
-    };
-  };
-
-  const publishItemsPage = (result: ItemPageResult) => {
-    itemsData.value = result.content;
-    tagPage.value = result.page;
-    tagTotalPages.value = result.totalPages;
-    tagTotalCount.value = result.totalCount;
-  };
-
-  const fetchExternalChangeItems = async (
-    path: string | null,
-    filter: TagFilter | null,
-  ): Promise<ItemPageResult> => {
-    if (filter != null || !path) return { content: [], page: 0, totalPages: 1, totalCount: 0 };
-
-    const firstPage = await api.getItems(
-      0,
-      EXTERNAL_CHANGE_PAGE_SIZE,
-      undefined,
-      'importAt',
-      'desc',
-      path,
-      undefined,
-      true,
-    );
-    return {
-      content: firstPage.content,
-      page: 0,
-      totalPages: Math.max(1, firstPage.totalPages),
-      totalCount: firstPage.totalElements,
-    };
-  };
-
-  const detectExternalChanges = (
-    path: string | null,
-    filter: TagFilter | null,
-    directoryReadFailed = false,
-  ) => {
-    if (directoryReadFailed) {
-      // An unreadable directory is an unknown state. Treating it as an empty
-      // directory would manufacture missing entries and hide the real error.
-      externalChanges.value = [];
-      externalChangesReady.value = false;
-      return;
-    }
-    if (filter != null || !path) {
-      externalChanges.value = [];
-      externalChangesReady.value = true;
-      return;
-    }
-    externalChanges.value = computeExternalChanges(path, fileItems.value, externalChangeItemsData.value);
-    externalChangesReady.value = true;
-  };
-
-  const loadExternalItemsBackground = async (
-    context: GalleryLoadContext,
-    firstPage: ItemPageResult,
-  ) => {
-    if (!context.path || context.filter != null || firstPage.totalPages <= 1) return;
-    for (let start = 1; start < firstPage.totalPages; start += EXTERNAL_CHANGE_CONCURRENCY) {
-      const pages = Array.from(
-        { length: Math.min(EXTERNAL_CHANGE_CONCURRENCY, firstPage.totalPages - start) },
-        (_, index) => start + index,
-      );
-      try {
-        const nextPages = await Promise.all(pages.map(page => api.getItems(
-          page,
-          EXTERNAL_CHANGE_PAGE_SIZE,
-          undefined,
-          'importAt',
-          'desc',
-          context.path ?? undefined,
-          undefined,
-          true,
-        )));
+      if (first.nextAfterId !== null) {
+        const all = await finishDirectoryItems(path, first, () => isCurrent(context));
         if (!isCurrent(context)) return;
-        externalChangeItemsData.value = [
-          ...externalChangeItemsData.value,
-          ...nextPages.flatMap(page => page.content),
-        ];
-      } catch (error) {
-        if (isCurrent(context)) {
-          console.error('❌ [useGalleryData] external change load error:', error);
-          loadError.value = error instanceof Error ? `外部變更載入失敗：${error.message}` : `外部變更載入失敗：${String(error)}`;
-          externalChanges.value = [];
-          externalChangesReady.value = false;
-        }
-        return;
+        // Publish once, instead of invalidating the grid and tag map on each page.
+        itemsData.value = all;
       }
-    }
-    if (isCurrent(context)) detectExternalChanges(context.path, context.filter);
-  };
-
-  const loadAll = async () => {
-    const context = beginLoad();
-    if (!context.path && !context.filter) {
-      fileItems.value = [];
-      itemsData.value = [];
-      externalChangeItemsData.value = [];
-      isLoading.value = false;
-      return;
-    }
-    try {
-      const [nextFileItems, nextItemsPage, nextExternalItems] = await Promise.all([
-        fetchFileItems(context.path),
-        fetchItemsPage(context),
-        fetchExternalChangeItems(context.path, context.filter),
-      ]);
-      if (!isCurrent(context)) return;
-      fileItems.value = nextFileItems.content;
-      if (nextFileItems.error) {
-        const message = nextFileItems.error instanceof Error
-          ? nextFileItems.error.message
-          : String(nextFileItems.error);
-        loadError.value = `無法讀取目錄：${message}`;
-      }
-      publishItemsPage(nextItemsPage);
-      externalChangeItemsData.value = nextExternalItems.content;
-      if (nextFileItems.error) {
-        detectExternalChanges(context.path, context.filter, true);
-      } else if (nextExternalItems.totalPages <= 1) {
-        detectExternalChanges(context.path, context.filter);
-      } else {
-        // Until every DB page is available, change detection would report
-        // false missing or untracked entries from the partial cache.
-        externalChanges.value = [];
-        externalChangesReady.value = false;
-      }
-      isLoading.value = false;
-      if (!nextFileItems.error) void loadExternalItemsBackground(context, nextExternalItems);
+      externalChanges.value = computeExternalChanges(path, fileItems.value, itemsData.value);
+      externalChangesReady.value = true;
     } catch (error) {
-      if (isCurrent(context)) {
-        console.error('Gallery load error:', error);
-        loadError.value = error instanceof Error ? error.message : String(error);
-        externalChanges.value = [];
-        externalChangesReady.value = false;
-        isLoading.value = false;
-      }
+      if (!isCurrent(context)) return;
+      const reason = error instanceof Error ? error.message : String(error);
+      loadError.value = '外部變更載入失敗：' + reason;
     }
   };
 
   const gotoTagPage = async (page: number) => {
+    const filter = getFilter();
+    if (!filter) return;
+    requestedTagPage = page;
     const context = beginLoad();
+    const serverSortBy = context.frequentMode ? 'openCount'
+      : context.sortBy === 'size' ? 'fileSize'
+        : context.sortBy === 'date' ? 'fileModifiedAt' : 'name';
+    const fetchPage = (number: number) => api.getItems(
+      number, TAG_PAGE_SIZE, filter.all, serverSortBy,
+      context.frequentMode ? 'desc' : context.sortDir,
+      undefined, undefined, false, context.search || undefined,
+      context.frequentMode ? true : undefined, filter.any, filter.exclude,
+    );
     try {
-      let result = await fetchItemsPage(context, page);
-      if (isCurrent(context) && page >= result.totalPages) {
-        result = await fetchItemsPage(context, result.totalPages - 1);
+      let result = await fetchPage(page);
+      if (isCurrent(context) && page >= Math.max(1, result.totalPages)) {
+        page = Math.max(0, result.totalPages - 1);
+        requestedTagPage = page;
+        result = await fetchPage(page);
       }
       if (!isCurrent(context)) return;
-      publishItemsPage(result);
+      itemsData.value = result.content;
+      tagPage.value = page;
+      tagTotalPages.value = Math.max(1, result.totalPages);
+      tagTotalCount.value = result.totalElements;
       externalChangesReady.value = true;
     } catch (error) {
-      if (isCurrent(context)) {
-        console.error(error);
-        loadError.value = error instanceof Error ? error.message : String(error);
-      }
+      if (!isCurrent(context)) return;
+      itemsData.value = [];
+      loadError.value = error instanceof Error ? error.message : String(error);
     } finally {
       if (isCurrent(context)) isLoading.value = false;
     }
   };
+
+  const loadAll = async () => {
+    if (getFilter()) {
+      fileItems.value = [];
+      itemsData.value = [];
+      return gotoTagPage(0);
+    }
+    requestedTagPage = 0;
+    const context = beginLoad();
+    const path = context.path;
+    if (!path) {
+      fileItems.value = [];
+      itemsData.value = [];
+      isLoading.value = false;
+      return;
+    }
+    try {
+      const [files, first] = await Promise.all([
+        api.listDirFiles(path).catch(error => {
+          throw new Error('無法讀取目錄：' + (error instanceof Error ? error.message : String(error)));
+        }),
+        api.getDirectoryItems(path),
+      ]);
+      if (!isCurrent(context)) return;
+      fileItems.value = files;
+      itemsData.value = first.content;
+      // Keep large folders browsable while any remaining direct children load.
+      // Never report missing or untracked files from a partial or failed read.
+      void finishDirectory(context, path, first);
+    } catch (error) {
+      if (!isCurrent(context)) return;
+      fileItems.value = [];
+      itemsData.value = [];
+      loadError.value = error instanceof Error ? error.message : String(error);
+    } finally {
+      if (isCurrent(context)) isLoading.value = false;
+    }
+  };
+
+  const refresh = () => getFilter() ? gotoTagPage(requestedTagPage) : loadAll();
 
   return {
     itemsData,
@@ -392,6 +257,7 @@ export function useGalleryData(
     itemByPath,
     filteredFileItems,
     loadAll,
+    refresh,
     gotoTagPage,
   };
 }

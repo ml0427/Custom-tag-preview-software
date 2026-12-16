@@ -1,18 +1,23 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, provide } from 'vue';
-import { api, type Tag, type Item, type FileItem, type FolderRulePreset, type ItemType } from '../api';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
+import { api, type Tag, type Source, type Item, type FileItem, type FolderRulePreset, type ItemType } from '../api';
 import LocalDirTree from './LocalDirTree.vue';
 import { useTagManager } from '../composables/useTagManager';
 import { useToast } from '../composables/useToast';
 import { useItemTypes } from '../composables/useItemTypes';
 import { useFolderRuleActions } from '../composables/useFolderRuleActions';
-import { useSources } from '../composables/useSources';
+import { useSources, type SourceStatus } from '../composables/useSources';
 
-const props = defineProps<{ selectedPath: string | null }>();
+const props = defineProps<{
+  selectedPath: string | null;
+  sources: Source[];
+  sourceStatus: SourceStatus;
+}>();
 const emit = defineEmits<{
   (e: 'select', path: string | null): void;
   (e: 'folderCreated'): void;
   (e: 'sourcesChanged'): void;
+  (e: 'retrySources'): void;
   (e: 'editRules', ruleName?: string): void;
 }>();
 
@@ -35,7 +40,8 @@ const progressDone = ref(0);
 const progressTotal = ref(0);
 const progressLabel = ref('');
 const allTags = ref<Tag[]>([]);
-const folderRulePresets = ref<FolderRulePreset[]>([]);
+const ctxFolder = ref<Item | null>();
+const ctxPreset = ref<FolderRulePreset | null>(null);
 
 const rulePresetOptions = computed(() => itemTypes.value.filter(t => t.tagRules?.length));
 const selectedRulePreset = computed(() => (
@@ -67,7 +73,7 @@ const {
   removeTag: api.untagItem,
 });
 
-const openCtxMenu = (payload: { path: string; x: number; y: number }) => {
+const openCtxMenu = async (payload: { path: string; x: number; y: number }) => {
   const menuWidth = 160;
   const menuHeight = 200;
   let x = payload.x;
@@ -75,6 +81,23 @@ const openCtxMenu = (payload: { path: string; x: number; y: number }) => {
   if (x + menuWidth > window.innerWidth) x = window.innerWidth - menuWidth - 8;
   if (y + menuHeight > window.innerHeight) y = window.innerHeight - menuHeight - 8;
   ctxMenu.value = { visible: true, x: Math.max(0, x), y: Math.max(0, y), path: payload.path };
+  const menu = ctxMenu.value;
+  ctxFolder.value = undefined;
+  ctxPreset.value = null;
+  try {
+    // The directory tree needs metadata only for the folder being edited.
+    const item = await api.getItemByPath(payload.path);
+    if (ctxMenu.value !== menu || !menu.visible) return;
+    const folder = item?.itemType === 'folder' && item.existsOnDisk ? item : null;
+    const preset = folder ? await api.getFolderRulePreset(folder.id) : null;
+    if (ctxMenu.value !== menu || !menu.visible) return;
+    ctxFolder.value = folder;
+    ctxPreset.value = preset;
+  } catch (error) {
+    if (ctxMenu.value !== menu || !menu.visible) return;
+    closeCtxMenu();
+    showToast('讀取資料夾標籤失敗：' + String(error), 'error');
+  }
 };
 
 const closeCtxMenu = () => { ctxMenu.value.visible = false; };
@@ -90,7 +113,6 @@ const untrackFromCtx = async () => {
   if (!await confirmDialog(`確定移除「${p.replace(/\\/g, '/').split('/').pop()}」的追蹤記錄？\n（不刪除實際檔案）`)) return;
   try {
     await api.untrackItem(p, { allowMissing: true });
-    await loadDbFolders();
     emit('folderCreated');
   } catch (e) {
     showToast('移除追蹤失敗: ' + String(e), 'error');
@@ -100,14 +122,13 @@ const untrackFromCtx = async () => {
 const openModifyTypeFromCtx = async () => {
   const p = ctxMenu.value.path;
   closeCtxMenu();
-  await loadDbFolders();
+  const existing = ctxFolder.value;
+  const preset = ctxPreset.value;
   await loadItemTypes();
   allTags.value = await api.getTags();
-  const existing = dbFolders.value.find(f => f.path === p);
   if (existing) {
     folderInDb.value = { id: existing.id };
     editFolder.value = { path: p, name: existing.name };
-    const preset = folderRulePresetByItemId.value.get(existing.id) ?? await api.getFolderRulePreset(existing.id);
     selectedRulePresetId.value = preset?.presetTypeId ?? null;
     rememberRulePreset.value = !!preset;
     initTags(existing.tags ?? []);
@@ -205,11 +226,6 @@ const trackSubfiles = async (subfiles: FileItem[]): Promise<Item[]> => {
   return result;
 };
 
-const refreshFolderState = async () => {
-  await loadDbFolders();
-  emit('folderCreated');
-};
-
 const runRulesForPreset = async (targets: Item[], selectedType: ItemType) => {
   if (!selectedType.tagRules?.length) return;
 
@@ -269,7 +285,7 @@ const submitFolderModal = async () => {
     }
 
     progressLabel.value = '更新畫面狀態...';
-    await refreshFolderState();
+    emit('folderCreated');
     if (selectedType) await runRulesForPreset(allTargets, selectedType);
     modalPhase.value = 'tags';
   } catch (e) {
@@ -287,19 +303,6 @@ onUnmounted(() => {
   document.removeEventListener('contextmenu', preventNativeContextMenu, { capture: true } as any);
 });
 
-const dbFolders = ref<Item[]>([]);
-const folderByPath = computed(() => new Map(dbFolders.value.map(f => [f.path, f])));
-const folderRulePresetByItemId = computed(() => new Map(folderRulePresets.value.map(p => [p.folderItemId, p])));
-const folderRulePresetByPath = computed(() => {
-  const entries: Array<[string, FolderRulePreset]> = [];
-  for (const folder of dbFolders.value) {
-    const preset = folderRulePresetByItemId.value.get(folder.id);
-    if (preset) entries.push([folder.path, preset]);
-  }
-  return new Map(entries);
-});
-const hasFolderRulePreset = (path: string): boolean => folderRulePresetByPath.value.has(path);
-provide('folderByPath', folderByPath);
 const { applyRulesForTarget } = useFolderRuleActions(
   undefined,
   () => itemTypes.value,
@@ -309,7 +312,7 @@ const { applyRulesForTarget } = useFolderRuleActions(
 
 const applyRulesFromCtx = async () => {
   const path = ctxMenu.value.path;
-  const preset = folderRulePresetByPath.value.get(path);
+  const preset = ctxPreset.value;
   await applyRulesForTarget({
     path,
     presetTypeId: preset?.presetTypeId,
@@ -318,7 +321,7 @@ const applyRulesFromCtx = async () => {
 };
 
 const editRulesFromCtx = () => {
-  const preset = folderRulePresetByPath.value.get(ctxMenu.value.path);
+  const preset = ctxPreset.value;
   const type = itemTypes.value.find(type => type.id === preset?.presetTypeId);
   closeCtxMenu();
   emit('editRules', type?.name);
@@ -338,22 +341,9 @@ const openInExplorerFromCtx = async () => {
   closeCtxMenu();
 };
 
-const loadDbFolders = async () => {
-  const fetchPage = (page: number) => api.getItems(page, 1000, undefined, undefined, undefined, undefined, 'folder');
-  const [first, presets] = await Promise.all([fetchPage(0), api.getFolderRulePresets()]);
-  const folders = [...first.content];
-  for (let page = 1; page < first.totalPages; page++) {
-    folders.push(...(await fetchPage(page)).content);
-  }
-  dbFolders.value = folders;
-  folderRulePresets.value = presets;
-};
-
 const {
-  sources,
   isSourceBusy,
   sourceProgressLabel,
-  loadSources,
   handleSelectPath,
   handleAddSource,
   handleRemoveSource,
@@ -367,13 +357,7 @@ const {
 
 defineExpose({ handleAddSource });
 
-const initWorkspace = async () => {
-  await Promise.all([loadSources(), loadDbFolders()]);
-};
-
 onMounted(() => {
-  initWorkspace().catch(error => showToast('讀取工作目錄失敗：' + String(error), 'error'));
-  loadItemTypes();
   document.addEventListener('click', closeCtxMenu);
   document.addEventListener('scroll', closeCtxMenu, { capture: true });
   document.addEventListener('contextmenu', closeCtxMenu);
@@ -387,10 +371,18 @@ onMounted(() => {
       <div>
         <h2>工作目錄</h2>
       </div>
-      <span class="panel-count">{{ sources.length }}</span>
+      <span v-if="sourceStatus === 'ready'" class="panel-count">{{ sources.length }}</span>
     </div>
 
+    <div v-if="sourceStatus !== 'ready'" class="source-status" role="status">
+      <span v-if="sourceStatus === 'loading'">正在讀取工作目錄…</span>
+      <template v-else>
+        <span>無法讀取工作目錄</span>
+        <button class="btn-add" @click="emit('retrySources')">重新讀取</button>
+      </template>
+    </div>
     <LocalDirTree
+      v-else
       :sources="sources"
       :selectedPath="selectedPath"
       @select="handleSelectPath"
@@ -407,9 +399,12 @@ onMounted(() => {
     >
       <div class="ctx-item" @click="enterFolderFromCtx">進入資料夾</div>
       <div class="ctx-divider"></div>
-      <div class="ctx-item" @click="openModifyTypeFromCtx">{{ folderByPath.has(ctxMenu.path) ? '編輯標籤' : '加入知識庫' }}</div>
-      <div v-if="hasFolderRulePreset(ctxMenu.path)" class="ctx-item" @click="applyRulesFromCtx">套用既有標籤規則</div>
-      <div class="ctx-item" @click="editRulesFromCtx">編輯標籤規則…</div>
+      <div v-if="ctxFolder === undefined" class="ctx-item" role="status">正在讀取標籤…</div>
+      <template v-else>
+        <div class="ctx-item" @click="openModifyTypeFromCtx">{{ ctxFolder ? '編輯標籤' : '加入知識庫' }}</div>
+        <div v-if="ctxPreset" class="ctx-item" @click="applyRulesFromCtx">套用既有標籤規則</div>
+        <div class="ctx-item" @click="editRulesFromCtx">編輯標籤規則…</div>
+      </template>
       <div class="ctx-divider"></div>
       <div class="ctx-item" @click="openInExplorerFromCtx">在檔案總管中顯示</div>
       <div class="ctx-item ctx-danger" @click="untrackFromCtx">移除追蹤記錄</div>
@@ -524,7 +519,7 @@ onMounted(() => {
           <div class="progress-bar progress-bar-indeterminate"></div>
         </div>
       </div>
-      <button class="btn-add" :disabled="isSourceBusy" @click="handleAddSource">
+      <button class="btn-add" :disabled="isSourceBusy || sourceStatus !== 'ready'" @click="handleAddSource">
         {{ isSourceBusy ? '處理中...' : '＋ 新增目錄' }}
       </button>
     </div>
@@ -532,6 +527,16 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.source-status {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 40px 16px;
+  color: var(--content-secondary);
+  font-size: 0.85rem;
+}
 .panel {
   display: flex;
   flex-direction: column;

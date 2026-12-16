@@ -108,6 +108,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             // Items (new primary API)
             commands::get_items,
+            commands::get_directory_items,
             commands::get_item,
             commands::get_item_by_path,
             commands::set_items_tag,

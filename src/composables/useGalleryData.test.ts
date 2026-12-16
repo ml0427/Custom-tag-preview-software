@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick, ref } from 'vue';
-import { api, type FileItem, type Item, type Page } from '../api';
+import { api, type FileItem, type Item, type Page, type DirectoryPage } from '../api';
 import { singleTag } from '../utils/galleryFilters';
 import { useGalleryData } from './useGalleryData';
 
@@ -11,6 +11,7 @@ vi.mock('../api', async importOriginal => {
     api: {
       listDirFiles: vi.fn(),
       getItems: vi.fn(),
+      getDirectoryItems: vi.fn(),
     },
   };
 });
@@ -23,6 +24,10 @@ const page = <T>(content: T[]): Page<T> => ({
   totalElements: content.length,
   number: 0,
   size: content.length,
+});
+
+const directory = (content: Item[], nextAfterId: number | null = null): DirectoryPage => ({
+  content, nextAfterId,
 });
 
 const deferred = <T>() => {
@@ -85,12 +90,28 @@ describe('useGalleryData', () => {
     vi.resetAllMocks();
   });
 
+  it('does not query the entire catalog before the startup source is known', async () => {
+    const path = ref<string | null>(null);
+    const gallery = useGalleryData(() => path.value, () => null, () => '', () => 'name', () => 'asc');
+    await gallery.loadAll();
+    expect(apiMock.getItems).not.toHaveBeenCalled();
+    expect(apiMock.getDirectoryItems).not.toHaveBeenCalled();
+    expect(apiMock.listDirFiles).not.toHaveBeenCalled();
+    path.value = 'C:/Library';
+    apiMock.listDirFiles.mockResolvedValue([]);
+    apiMock.getDirectoryItems.mockResolvedValue(directory([]));
+    await gallery.loadAll();
+    expect(apiMock.getItems).not.toHaveBeenCalled();
+    expect(apiMock.getDirectoryItems).toHaveBeenCalledExactlyOnceWith('C:/Library');
+    expect(gallery.externalChangesReady.value).toBe(true);
+  });
+
   it('loads filesystem and database items, then sorts the visible list', async () => {
     apiMock.listDirFiles.mockResolvedValueOnce([
       file('B.zip', 20, '2026-05-21 09:00'),
       file('A.zip', 10, '2026-05-21 10:00'),
     ]);
-    apiMock.getItems.mockResolvedValue(page([]));
+    apiMock.getDirectoryItems.mockResolvedValue(directory([]));
 
     const gallery = useGalleryData(
       () => 'C:/Library',
@@ -160,42 +181,23 @@ describe('useGalleryData', () => {
     expect(gallery.filteredFileItems.value.map(value => value.name)).toEqual(['z-last', 'a-first']);
   });
 
-  it('uses the full source item cache for path lookups in filesystem mode', async () => {
+  it('uses a single direct-child query for metadata, tags and change detection', async () => {
     apiMock.listDirFiles.mockResolvedValueOnce([
       file('first.zip', 20, '2026-05-21 09:00'),
       file('later.zip', 30, '2026-05-21 10:00'),
     ]);
-    apiMock.getItems
-      .mockResolvedValueOnce(page([
-        item({ path: 'C:/Library/first.zip', name: 'first', fileSize: 20 }),
-      ]))
-      .mockResolvedValueOnce({
-        ...page([
-          item({
-            id: 2,
-            path: 'C:/Library/later.zip',
-            name: 'later',
-            fileSize: 30,
-            tags: [{ id: 9, name: 'later-tag', color: null }],
-          }),
-        ]),
-        totalPages: 1,
-      });
-
-    const gallery = useGalleryData(
-      () => 'C:/Library',
-      () => null,
-      () => '',
-      () => 'name',
-      () => 'asc',
-    );
-
+    apiMock.getDirectoryItems.mockResolvedValueOnce(directory([
+      item({ path: 'C:/Library/first.zip', name: 'first', fileSize: 20 }),
+      item({ id: 2, path: 'C:/Library/later.zip', name: 'later', fileSize: 30,
+        tags: [{ id: 9, name: 'later-tag', color: null }] }),
+    ]));
+    const gallery = useGalleryData(() => 'C:/Library', () => null, () => '', () => 'name', () => 'asc');
     await gallery.loadAll();
-    await nextTick();
 
-    expect(gallery.itemByPath.value.get('c:\\library\\later.zip')?.tags).toMatchObject([
-      { id: 9, name: 'later-tag' },
-    ]);
+    expect(apiMock.getDirectoryItems).toHaveBeenCalledExactlyOnceWith('C:/Library');
+    expect(apiMock.getItems).not.toHaveBeenCalled();
+    expect(gallery.itemByPath.value.get('c:\\library\\later.zip')?.tags).toMatchObject([{ id: 9, name: 'later-tag' }]);
+    expect(gallery.externalChangesReady.value).toBe(true);
   });
 
   it('filters frequent mode to opened items and sorts by open count descending', async () => {
@@ -204,9 +206,8 @@ describe('useGalleryData', () => {
       file('often.zip', 20, '2026-05-21 09:00'),
       file('sometimes.zip', 20, '2026-05-21 09:00'),
     ]);
-    apiMock.getItems
-      .mockResolvedValueOnce(page([]))
-      .mockResolvedValueOnce(page([
+    apiMock.getDirectoryItems
+      .mockResolvedValueOnce(directory([
         item({ id: 1, path: 'C:/Library/never.zip', name: 'never', openCount: 0 }),
         item({ id: 2, path: 'C:/Library/often.zip', name: 'often', openCount: 7 }),
         item({ id: 3, path: 'C:/Library/sometimes.zip', name: 'sometimes', openCount: 2 }),
@@ -232,9 +233,8 @@ describe('useGalleryData', () => {
       file('Alpha.zip', 20, '2026-05-21 09:00'),
       file('Beta.zip', 20, '2026-05-21 09:00'),
     ]);
-    apiMock.getItems
-      .mockResolvedValueOnce(page([]))
-      .mockResolvedValueOnce(page([
+    apiMock.getDirectoryItems
+      .mockResolvedValueOnce(directory([
         item({ id: 1, path: 'C:/Library/Alpha.zip', name: 'Alpha', openCount: 3 }),
         item({ id: 2, path: 'C:/Library/Beta.zip', name: 'Beta', openCount: 5 }),
       ]));
@@ -279,46 +279,51 @@ describe('useGalleryData', () => {
     expect(gallery.filteredFileItems.value[0].modifiedTime).toBe('2026-05-21 23:00');
   });
 
-  it('loads source DB cache pages concurrently after the first page', async () => {
+  it('advances direct-child pages by ID without querying unrelated subdirectories', async () => {
     apiMock.listDirFiles.mockResolvedValueOnce([]);
-    apiMock.getItems
-      .mockResolvedValueOnce(page([]))
-      .mockResolvedValueOnce({
-        ...page([item({ id: 1, path: 'C:/Library/one.zip' })]),
-        totalPages: 3,
-      })
-      .mockResolvedValueOnce(page([item({ id: 2, path: 'C:/Library/two.zip' })]))
-      .mockResolvedValueOnce(page([item({ id: 3, path: 'C:/Library/three.zip' })]));
-
-    const gallery = useGalleryData(
-      () => 'C:/Library',
-      () => null,
-      () => '',
-      () => 'name',
-      () => 'asc',
-    );
-
+    apiMock.getDirectoryItems
+      .mockResolvedValueOnce(directory([item({ id: 1, path: 'C:/Library/one.zip' })], 1))
+      .mockResolvedValueOnce(directory([item({ id: 7, path: 'C:/Library/two.zip' })], 7))
+      .mockResolvedValueOnce(directory([item({ id: 12, path: 'C:/Library/three.zip' })]));
+    const gallery = useGalleryData(() => 'C:/Library', () => null, () => '', () => 'name', () => 'asc');
     await gallery.loadAll();
-    await nextTick();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(apiMock.getDirectoryItems.mock.calls).toEqual([['C:/Library'], ['C:/Library', 1], ['C:/Library', 7]]);
+    expect(gallery.itemByPath.value.get('c:\\library\\three.zip')?.id).toBe(12);
+    expect(gallery.externalChanges.value.map(c => c.kind)).toEqual(['missing', 'missing', 'missing']);
+  });
 
-    expect(apiMock.getItems).toHaveBeenNthCalledWith(3, 1, 1000, undefined, 'importAt', 'desc', 'C:/Library', undefined, true);
-    expect(apiMock.getItems).toHaveBeenNthCalledWith(4, 2, 1000, undefined, 'importAt', 'desc', 'C:/Library', undefined, true);
-    expect(gallery.itemByPath.value.get('c:\\library\\three.zip')?.id).toBe(3);
+  it('stops a background page chain when navigation supersedes its directory', async () => {
+    const pending = deferred<DirectoryPage>();
+    let path = 'C:/Old';
+    apiMock.listDirFiles.mockResolvedValue([]);
+    apiMock.getDirectoryItems
+      .mockResolvedValueOnce(directory([item({ id: 1 })], 1))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(directory([]));
+    const gallery = useGalleryData(() => path, () => null, () => '', () => 'name', () => 'asc');
+    await gallery.loadAll();
+    path = 'C:/New';
+    await gallery.loadAll();
+    pending.resolve(directory([item({ id: 2 })], 2));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(apiMock.getDirectoryItems.mock.calls).toEqual([['C:/Old'], ['C:/Old', 1], ['C:/New']]);
+    expect(gallery.itemByPath.value.size).toBe(0);
+    expect(gallery.externalChanges.value).toEqual([]);
+    expect(gallery.externalChangesReady.value).toBe(true);
   });
 
   it('does not publish stale external changes from an older overlapping load', async () => {
     const firstFiles = deferred<FileItem[]>();
-    const firstExternalItems = deferred<Page<Item>>();
+    const firstExternalItems = deferred<DirectoryPage>();
     const secondFiles = deferred<FileItem[]>();
-    const secondExternalItems = deferred<Page<Item>>();
+    const secondExternalItems = deferred<DirectoryPage>();
 
     apiMock.listDirFiles
       .mockReturnValueOnce(firstFiles.promise)
       .mockReturnValueOnce(secondFiles.promise);
-    apiMock.getItems
-      .mockResolvedValueOnce(page([]))
+    apiMock.getDirectoryItems
       .mockReturnValueOnce(firstExternalItems.promise)
-      .mockResolvedValueOnce(page([]))
       .mockReturnValueOnce(secondExternalItems.promise);
 
     const gallery = useGalleryData(
@@ -333,7 +338,7 @@ describe('useGalleryData', () => {
     const secondLoad = gallery.loadAll();
 
     firstFiles.resolve([file('ghost.zip', 20, '2026-05-21 09:00')]);
-    firstExternalItems.resolve(page([]));
+    firstExternalItems.resolve(directory([]));
     await firstLoad;
     await nextTick();
 
@@ -341,7 +346,7 @@ describe('useGalleryData', () => {
     expect(gallery.externalChanges.value).toEqual([]);
 
     secondFiles.resolve([file('book.zip', 100, '2026-05-21 23:00')]);
-    secondExternalItems.resolve(page([
+    secondExternalItems.resolve(directory([
       item({ path: 'C:/Library/book.zip', name: 'book', fileSize: 100 }),
     ]));
     await secondLoad;
@@ -350,6 +355,72 @@ describe('useGalleryData', () => {
     expect(gallery.externalChangesReady.value).toBe(true);
     expect(gallery.externalChanges.value).toEqual([]);
     expect(gallery.filteredFileItems.value.map(item => item.name)).toEqual(['book.zip']);
+  });
+
+  it('clears rows and pagination together when there is no longer a source or tag view', async () => {
+    let filter: ReturnType<typeof singleTag> | null = singleTag(7);
+    const gallery = useGalleryData(() => null, () => filter, () => '', () => 'name', () => 'asc');
+    apiMock.getItems.mockResolvedValueOnce({ ...page([item({})]), totalPages: 3, totalElements: 420 });
+    await gallery.gotoTagPage(2);
+    expect(gallery.tagPage.value).toBe(2);
+    filter = null;
+    await gallery.loadAll();
+    expect(gallery.itemsData.value).toEqual([]);
+    expect([gallery.tagPage.value, gallery.tagTotalPages.value, gallery.tagTotalCount.value]).toEqual([0, 1, 0]);
+    expect(apiMock.getItems).toHaveBeenCalledTimes(1);
+    expect(gallery.externalChangesReady.value).toBe(false);
+  });
+
+  it('hides old totals through a failed filter change and retries the new query from page zero', async () => {
+    let filter = singleTag(7);
+    const gallery = useGalleryData(() => null, () => filter, () => '', () => 'name', () => 'asc');
+    const next = deferred<Page<Item>>();
+    apiMock.getItems
+      .mockResolvedValueOnce({ ...page([item({})]), totalPages: 12, totalElements: 2400 })
+      .mockReturnValueOnce(next.promise)
+      .mockResolvedValueOnce({ ...page([item({ id: 6 })]), totalPages: 4, totalElements: 800 });
+    await gallery.gotoTagPage(1);
+    const counts = () => [gallery.tagPage.value, gallery.tagTotalPages.value, gallery.tagTotalCount.value];
+    expect(counts()).toEqual([1, 12, 2400]);
+    filter = singleTag(8);
+    const pending = gallery.loadAll();
+    expect(gallery.isLoading.value).toBe(true);
+    expect(gallery.itemsData.value).toEqual([]);
+    expect(counts()).toEqual([0, 1, 0]);
+    next.reject(new Error('unavailable'));
+    await pending;
+    expect(gallery.loadError.value).toBe('unavailable');
+    expect(counts()).toEqual([0, 1, 0]);
+    await gallery.refresh();
+    expect(apiMock.getItems.mock.calls.map(args => [args[0], args[2]])).toEqual([[1, [7]], [0, [8]], [0, [8]]]);
+    expect(counts()).toEqual([0, 4, 800]);
+    expect(gallery.loadError.value).toBeNull();
+  });
+
+  it('retries the requested page and clamps it when its last item is removed', async () => {
+    const gallery = useGalleryData(() => null, () => singleTag(7), () => '', () => 'name', () => 'asc');
+    const last = { ...page([item({ id: 401 })]), totalPages: 3, totalElements: 401 };
+    apiMock.getItems
+      .mockResolvedValueOnce({ ...last, number: 0 })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ ...last, number: 2 })
+      .mockResolvedValueOnce({ ...page([]), number: 2, totalPages: 2, totalElements: 400 })
+      .mockResolvedValueOnce({ ...page([item({ id: 400 })]), number: 1, totalPages: 2, totalElements: 400 })
+      .mockResolvedValueOnce({ ...page([]), number: 1, totalPages: 0 })
+      .mockResolvedValueOnce({ ...page([]), totalPages: 0 });
+    await gallery.loadAll();
+    await gallery.gotoTagPage(2);
+    expect(gallery.itemsData.value).toEqual([]);
+    expect(gallery.tagTotalPages.value).toBe(1);
+    await gallery.refresh();
+    expect(gallery.tagPage.value).toBe(2);
+    await gallery.refresh();
+    expect(gallery.tagPage.value).toBe(1);
+    expect(gallery.tagTotalCount.value).toBe(400);
+    expect(gallery.itemsData.value[0].id).toBe(400);
+    await gallery.refresh();
+    expect([gallery.tagPage.value, gallery.tagTotalPages.value, gallery.tagTotalCount.value]).toEqual([0, 1, 0]);
+    expect(apiMock.getItems.mock.calls.map(args => args[0])).toEqual([0, 2, 2, 2, 1, 1, 0]);
   });
 
   it('does not let an older tag page overwrite a newer page request', async () => {
@@ -381,7 +452,7 @@ describe('useGalleryData', () => {
 
   it('exposes directory failures without manufacturing missing entries', async () => {
     apiMock.listDirFiles.mockRejectedValueOnce(new Error('permission denied'));
-    apiMock.getItems.mockResolvedValue(page([
+    apiMock.getDirectoryItems.mockResolvedValue(directory([
       item({ path: 'C:/Library/missing.zip', name: 'missing' }),
     ]));
 
@@ -402,14 +473,13 @@ describe('useGalleryData', () => {
 
   it('searches filesystem entries through database names, tags, and notes', async () => {
     apiMock.listDirFiles.mockResolvedValueOnce([file('placeholder.zip', 20, '2026-05-21 09:00')]);
-    apiMock.getItems
-      .mockResolvedValueOnce(page([item({
+    apiMock.getDirectoryItems
+      .mockResolvedValueOnce(directory([item({
         path: 'C:/Library/placeholder.zip',
         name: 'archived-name',
         note: 'needle in note',
         tags: [{ id: 8, name: 'topic-tag', color: null }],
-      })]))
-      .mockResolvedValueOnce(page([]));
+      })]));
 
     const gallery = useGalleryData(
       () => 'C:/Library',
@@ -432,7 +502,7 @@ describe('useGalleryData', () => {
       file('plain.txt', 20, ''),
       file('.z', 20, ''),
     ]);
-    apiMock.getItems.mockResolvedValue(page([]));
+    apiMock.getDirectoryItems.mockResolvedValue(directory([]));
     const query = ref('Z');
     const gallery = useGalleryData(
       () => 'C:/Library',
@@ -529,15 +599,11 @@ describe('useGalleryData', () => {
   });
 
   it('publishes the first external page before bounded background completion', async () => {
-    const backgroundPage = deferred<Page<Item>>();
+    const backgroundPage = deferred<DirectoryPage>();
     apiMock.listDirFiles.mockResolvedValueOnce([file('first.zip', 20, '2026-05-21 09:00')]);
-    apiMock.getItems.mockImplementation(async (pageNumber = 0, _size, _tags, _sortBy, _sortDir, _source, _itemType, includeMissing) => {
-      if (includeMissing) {
-        if (pageNumber === 0) return { ...page([]), totalPages: 2 };
-        return backgroundPage.promise;
-      }
-      return page([]);
-    });
+    apiMock.getDirectoryItems
+      .mockResolvedValueOnce(directory([item({ id: 1, path: 'C:/Library/first.zip' })], 1))
+      .mockReturnValueOnce(backgroundPage.promise);
 
     const gallery = useGalleryData(
       () => 'C:/Library',
@@ -550,9 +616,9 @@ describe('useGalleryData', () => {
     await gallery.loadAll();
     expect(gallery.isLoading.value).toBe(false);
     expect(gallery.externalChangesReady.value).toBe(false);
-    expect(apiMock.getItems).toHaveBeenCalledWith(1, 1000, undefined, 'importAt', 'desc', 'C:/Library', undefined, true);
+    expect(apiMock.getDirectoryItems).toHaveBeenCalledWith('C:/Library', 1);
 
-    backgroundPage.resolve(page([item({ id: 9, path: 'C:/Library/later.zip', name: 'later' })]));
+    backgroundPage.resolve(directory([item({ id: 9, path: 'C:/Library/later.zip', name: 'later' })]));
     await new Promise(resolve => setTimeout(resolve, 0));
     await nextTick();
     expect(gallery.itemByPath.value.get('c:\\library\\later.zip')?.id).toBe(9);
@@ -561,7 +627,7 @@ describe('useGalleryData', () => {
 
   it('surfaces a database page failure instead of treating it as an empty result', async () => {
     apiMock.listDirFiles.mockResolvedValueOnce([]);
-    apiMock.getItems.mockRejectedValue(new Error('database unavailable'));
+    apiMock.getDirectoryItems.mockRejectedValue(new Error('database unavailable'));
 
     const gallery = useGalleryData(
       () => 'C:/Library',
@@ -578,15 +644,11 @@ describe('useGalleryData', () => {
   });
 
   it('surfaces an external background failure and keeps changes unready', async () => {
-    const backgroundPage = deferred<Page<Item>>();
+    const backgroundPage = deferred<DirectoryPage>();
     apiMock.listDirFiles.mockResolvedValueOnce([]);
-    apiMock.getItems.mockImplementation(async (pageNumber = 0, _size, _tags, _sortBy, _sortDir, _source, _itemType, includeMissing) => {
-      if (includeMissing) {
-        if (pageNumber === 0) return { ...page([]), totalPages: 2 };
-        return backgroundPage.promise;
-      }
-      return page([]);
-    });
+    apiMock.getDirectoryItems
+      .mockResolvedValueOnce(directory([item({ id: 1, path: 'C:/Library/first.zip' })], 1))
+      .mockReturnValueOnce(backgroundPage.promise);
 
     const gallery = useGalleryData(
       () => 'C:/Library',

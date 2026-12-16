@@ -13,6 +13,11 @@ describe('api', () => {
     invokeMock.mockReset();
   });
 
+  it('requests direct children using the last returned ID, independently of tag queries', async () => {
+    await api.getDirectoryItems('C:/Library', 1234);
+    expect(invokeMock).toHaveBeenCalledWith('get_directory_items', { path: 'C:/Library', afterId: 1234 });
+  });
+
   it('passes pagination and filter arguments to get_items', async () => {
     invokeMock.mockResolvedValueOnce({
       content: [],

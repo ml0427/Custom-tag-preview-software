@@ -1,5 +1,5 @@
 import { ref, computed } from 'vue';
-import { api, type FileItem, type Item, type ItemType } from '../api';
+import { api, type DirectoryPage, type FileItem, type Item, type ItemType } from '../api';
 import { pathKey } from '../utils/pathKey';
 import { useToast } from './useToast';
 import { resolveEffectiveItemRules } from '../utils/effectiveItemRules';
@@ -46,21 +46,25 @@ export const getDistinctModifiedDirectories = (changes: readonly ExternalChange[
     .map(([, directory]) => directory);
 };
 
-const DB_PAGE_SIZE = 1000;
 const FIX_CONCURRENCY = 10;
 
-const loadAllDbItems = async (path: string): Promise<Item[]> => {
-  const firstPage = await api.getItems(0, DB_PAGE_SIZE, undefined, 'importAt', 'desc', path, undefined, true);
-  const items = [...firstPage.content];
-  if (firstPage.totalPages <= 1) return items;
-
-  const pages = Array.from({ length: firstPage.totalPages - 1 }, (_, index) => index + 1);
-  const nextPages = await Promise.all(
-    pages.map(page => api.getItems(page, DB_PAGE_SIZE, undefined, 'importAt', 'desc', path, undefined, true))
-  );
-  items.push(...nextPages.flatMap(page => page.content));
+// Both the gallery and health check compare a single directory listing. Stop
+// fetching pages once a newer navigation or refresh supersedes this request.
+export async function finishDirectoryItems(
+  path: string, first: DirectoryPage, isCurrent: () => boolean,
+): Promise<Item[]> {
+  if (first.nextAfterId === null) return first.content;
+  const items = [...first.content];
+  let cursor = first.nextAfterId;
+  while (isCurrent()) {
+    const page = await api.getDirectoryItems(path, cursor);
+    items.push(...page.content);
+    if (page.nextAfterId === null) break;
+    if (page.nextAfterId <= cursor) throw new Error('工作目錄分頁位置無效');
+    cursor = page.nextAfterId;
+  }
   return items;
-};
+}
 
 const runInBatches = async <T>(
   items: T[],
@@ -166,11 +170,14 @@ export function useExternalChanges(sourcePath: () => string | null) {
     }
     isLoading.value = true;
     try {
-      const [fileItems, dbItems] = await Promise.all([
+      const current = () => token === refreshToken && sourcePath() === path;
+      const [fileItems, first] = await Promise.all([
         api.listDirFiles(path),
-        loadAllDbItems(path),
+        api.getDirectoryItems(path),
       ]);
-      if (token !== refreshToken || sourcePath() !== path) return;
+      if (!current()) return;
+      const dbItems = await finishDirectoryItems(path, first, current);
+      if (!current()) return;
       const detected = computeExternalChanges(path, fileItems, dbItems);
       changes.value = detected.filter(c => !dismissedKeys.value.has(changeKey(c)));
     } catch (e) {

@@ -59,6 +59,11 @@ export interface Page<T> {
     size: number;
 }
 
+export interface DirectoryPage {
+    content: Item[];
+    nextAfterId: number | null;
+}
+
 export interface TagCount {
     id: number;
     count: number;
@@ -245,6 +250,10 @@ export const api = {
             ...(search !== undefined ? { search } : {}),
             ...(frequentOnly !== undefined ? { frequentOnly } : {}),
         });
+    },
+
+    async getDirectoryItems(path: string, afterId?: number): Promise<DirectoryPage> {
+        return await invoke<DirectoryPage>('get_directory_items', { path, afterId });
     },
 
     async getItem(id: number): Promise<Item> {

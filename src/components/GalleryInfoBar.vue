@@ -5,6 +5,7 @@ import { groupKeys, tagGroups, type GalleryFilter, type TagGroup } from '../util
 import AppIcon from './AppIcon.vue';
 
 const props = defineProps<{
+  loading: boolean;
   count: number;
   totalCount: number;
   paged: boolean;
@@ -24,7 +25,8 @@ const active = computed(() => groupKeys.flatMap(group =>
 
 <template>
   <div class="info-bar" aria-label="內容摘要">
-    <span class="summary" aria-live="polite">
+    <span v-if="loading" class="summary" role="status">讀取中…</span>
+    <span v-else class="summary" aria-live="polite">
       <span v-if="paged">共 {{ totalCount }} 項 · 本頁 {{ count }} 項</span>
       <span v-else>顯示 {{ count }}<template v-if="count !== totalCount"> / {{ totalCount }}</template> 項</span>
       <span v-if="sizeLabel"> · {{ sizeLabel }}</span>

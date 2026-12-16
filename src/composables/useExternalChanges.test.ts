@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, type FileItem, type FolderRulePreset, type Item, type ItemType, type Page, type TagRuleInput } from '../api';
+import { api, type FileItem, type FolderRulePreset, type Item, type ItemType, type DirectoryPage, type TagRuleInput } from '../api';
 import { computeExternalChanges, getDistinctModifiedDirectories, useExternalChanges } from './useExternalChanges';
 
 vi.mock('../api', async importOriginal => {
@@ -8,7 +8,7 @@ vi.mock('../api', async importOriginal => {
     ...actual,
     api: {
       listDirFiles: vi.fn(),
-      getItems: vi.fn(),
+      getDirectoryItems: vi.fn(),
       getItemByPath: vi.fn(),
       quickImportItem: vi.fn(),
       setItemCategory: vi.fn(),
@@ -60,12 +60,8 @@ const dbItem = (overrides: Partial<Item>): Item => ({
   ...overrides,
 });
 
-const page = <T>(content: T[], totalPages = 1): Page<T> => ({
-  content,
-  totalPages,
-  totalElements: content.length,
-  number: 0,
-  size: content.length,
+const page = (content: Item[], nextAfterId: number | null = null): DirectoryPage => ({
+  content, nextAfterId,
 });
 
 const tagRules: TagRuleInput[] = [
@@ -205,10 +201,10 @@ describe('useExternalChanges', () => {
       fileItem({ path: 'C:/Library/one.zip', name: 'one.zip' }),
       fileItem({ path: 'C:/Library/two.zip', name: 'two.zip' }),
     ]);
-    apiMock.getItems
+    apiMock.getDirectoryItems
       .mockResolvedValueOnce(page([
         dbItem({ path: 'C:/Library/one.zip', name: 'one' }),
-      ], 2))
+      ], 1))
       .mockResolvedValueOnce(page([
         dbItem({ id: 2, path: 'C:/Library/two.zip', name: 'two' }),
       ]));
@@ -217,8 +213,8 @@ describe('useExternalChanges', () => {
 
     await externalChanges.refresh();
 
-    expect(apiMock.getItems).toHaveBeenNthCalledWith(1, 0, 1000, undefined, 'importAt', 'desc', 'C:/Library', undefined, true);
-    expect(apiMock.getItems).toHaveBeenNthCalledWith(2, 1, 1000, undefined, 'importAt', 'desc', 'C:/Library', undefined, true);
+    expect(apiMock.getDirectoryItems).toHaveBeenNthCalledWith(1, 'C:/Library');
+    expect(apiMock.getDirectoryItems).toHaveBeenNthCalledWith(2, 'C:/Library', 1);
     expect(externalChanges.changes.value).toEqual([]);
   });
 
@@ -237,7 +233,7 @@ describe('useExternalChanges', () => {
       category: 'default',
     }));
     apiMock.listDirFiles.mockResolvedValueOnce([]);
-    apiMock.getItems.mockResolvedValueOnce(page([]));
+    apiMock.getDirectoryItems.mockResolvedValueOnce(page([]));
 
     const externalChanges = useExternalChanges(() => 'C:/Library');
 
@@ -275,9 +271,9 @@ describe('useExternalChanges', () => {
       .mockResolvedValueOnce([
         fileItem({ path: 'C:/Library/new.zip', name: 'new.zip' }),
       ]);
-    apiMock.getItems
-      .mockResolvedValueOnce(page([parentFolder]))
-      .mockResolvedValueOnce(page([parentFolder, importedItem]));
+    apiMock.getDirectoryItems
+      .mockResolvedValueOnce(page([]))
+      .mockResolvedValueOnce(page([importedItem]));
     apiMock.quickImportItem.mockResolvedValueOnce(importedItem);
     apiMock.getItemByPath.mockResolvedValueOnce(parentFolder);
     apiMock.getFolderRulePreset.mockResolvedValueOnce(folderPreset({ folderItemId: 10, presetTypeId: 7 }));
@@ -314,7 +310,7 @@ describe('useExternalChanges', () => {
       category: 'default',
     }));
     apiMock.listDirFiles.mockResolvedValueOnce([]);
-    apiMock.getItems.mockResolvedValueOnce(page([]));
+    apiMock.getDirectoryItems.mockResolvedValueOnce(page([]));
 
     const externalChanges = useExternalChanges(() => 'C:/Library');
 
@@ -330,7 +326,7 @@ describe('useExternalChanges', () => {
 
   it('scans each modified directory once and aggregates scan result counts', async () => {
     apiMock.listDirFiles.mockResolvedValue([]);
-    apiMock.getItems.mockResolvedValue(page([]));
+    apiMock.getDirectoryItems.mockResolvedValue(page([]));
     apiMock.incrementalScan.mockResolvedValue({ message: 'ok', added: 1, updated: 2, removed: 3, cancelled: false });
 
     const externalChanges = useExternalChanges(() => 'C:/Library');
@@ -352,15 +348,15 @@ describe('useExternalChanges', () => {
   it('keeps newer source refresh results when an older refresh resolves later', async () => {
     let currentPath = 'C:/Old';
     let resolveOldFiles!: (items: FileItem[]) => void;
-    let resolveOldDb!: (result: Page<Item>) => void;
+    let resolveOldDb!: (result: DirectoryPage) => void;
     let resolveNewFiles!: (items: FileItem[]) => void;
-    let resolveNewDb!: (result: Page<Item>) => void;
+    let resolveNewDb!: (result: DirectoryPage) => void;
     const oldFiles = new Promise<FileItem[]>(resolve => { resolveOldFiles = resolve; });
-    const oldDb = new Promise<Page<Item>>(resolve => { resolveOldDb = resolve; });
+    const oldDb = new Promise<DirectoryPage>(resolve => { resolveOldDb = resolve; });
     const newFiles = new Promise<FileItem[]>(resolve => { resolveNewFiles = resolve; });
-    const newDb = new Promise<Page<Item>>(resolve => { resolveNewDb = resolve; });
+    const newDb = new Promise<DirectoryPage>(resolve => { resolveNewDb = resolve; });
     apiMock.listDirFiles.mockImplementation(path => path === 'C:/Old' ? oldFiles : newFiles);
-    apiMock.getItems.mockImplementation((_page, _size, _tagIds, _sortBy, _sortDir, path) => (
+    apiMock.getDirectoryItems.mockImplementation(path => (
       path === 'C:/Old' ? oldDb : newDb
     ));
 

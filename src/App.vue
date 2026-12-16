@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, onMounted, onUnmounted } from 'vue'
-import { api, type Tag } from './api'
+import { api, type Source, type Tag } from './api'
+import type { SourceStatus } from './composables/useSources'
 import { emptyFilter, retainTags, singleTag } from './utils/galleryFilters'
 import { useToast } from './composables/useToast'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -36,18 +37,16 @@ const lastMainView = ref<'workspace' | 'tags'>('workspace')
 const settingsRuleName = ref('comic')
 const { show: showToast } = useToast()
 
-const handleActivitySelect = (id: string) => {
-  activePanel.value = activePanel.value === id ? null : id
-  if (activePanel.value === 'workspace' || activePanel.value === 'tags') {
-    lastMainView.value = activePanel.value
-    if (activePanel.value === 'tags') tagsVisited.value = true
-  }
-}
-
 const openSidebar = (view: 'tags' | 'workspace') => {
   if (view === 'tags') tagsVisited.value = true
   lastMainView.value = view
   activePanel.value = view
+}
+
+const handleActivitySelect = (id: string) => {
+  if (activePanel.value === id) activePanel.value = null
+  else if (id === 'workspace' || id === 'tags') openSidebar(id)
+  else activePanel.value = id
 }
 
 const dismissNarrowSidebar = () => {
@@ -83,10 +82,26 @@ const loadGlobalTags = async () => {
   allTags.value = await api.getTags()
 }
 
+// The gallery and the collapsible sidebar share one source list. Reopening
+// the panel must not reload all sources or briefly suggest an empty library.
+const sourceList = ref<Source[]>([])
+const sourceStatus = ref<SourceStatus>('loading')
+let sourceRequest = 0
 const loadInitialSource = async () => {
-  const sources = await api.getSources()
-  if (selectedSourcePath.value === null && sources.length > 0) {
-    selectedSourcePath.value = sources[0].path
+  const request = ++sourceRequest
+  sourceStatus.value = 'loading'
+  try {
+    const sources = await api.getSources()
+    if (request !== sourceRequest) return
+    sourceList.value = sources
+    if (selectedSourcePath.value === null && sources.length > 0) {
+      selectedSourcePath.value = sources[0].path
+    }
+    sourceStatus.value = 'ready'
+  } catch (error) {
+    if (request !== sourceRequest) return
+    sourceStatus.value = 'error'
+    showToast('讀取工作目錄失敗：' + String(error), 'error')
   }
 }
 
@@ -178,8 +193,11 @@ onUnmounted(() => {
           v-else-if="activePanel === 'workspace'"
           ref="sourcePanel"
           :selectedPath="selectedSourcePath"
+          :sources="sourceList"
+          :sourceStatus="sourceStatus"
+          @retrySources="loadInitialSource"
           @select="(path) => { selectedSourcePath = path; }"
-          @sourcesChanged="loadGlobalTags(); tagGalleryRef?.refresh()"
+          @sourcesChanged="loadInitialSource(); loadGlobalTags(); tagGalleryRef?.refresh()"
           @folderCreated="() => { workspaceGalleryRef?.refresh(); tagGalleryRef?.refresh(); loadGlobalTags(); }"
           @editRules="handleEditRules"
         />
@@ -200,6 +218,8 @@ onUnmounted(() => {
           v-show="activePanel === 'workspace' || (!activePanel && lastMainView === 'workspace')"
           ref="workspaceGalleryRef"
           viewStateKey="workspace"
+          :sourceStatus="sourceStatus"
+          @retrySources="loadInitialSource"
           @addSource="addFirstSource"
           :sourcePath="selectedSourcePath"
           :allTags="allTags"

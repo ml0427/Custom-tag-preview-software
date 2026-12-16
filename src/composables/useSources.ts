@@ -3,6 +3,8 @@ import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { api, type Source } from '../api';
 import type { ToastType } from './useToast';
 
+export type SourceStatus = 'loading' | 'ready' | 'error';
+
 interface UseSourcesOptions {
   selectedPath: () => string | null;
   onChanged: () => void;
@@ -12,16 +14,8 @@ interface UseSourcesOptions {
 }
 
 export function useSources(options: UseSourcesOptions) {
-  const sources = ref<Source[]>([]);
   const isSourceBusy = ref(false);
   const sourceProgressLabel = ref('');
-
-  const loadSources = async () => {
-    sources.value = await api.getSources();
-    if (options.selectedPath() === null && sources.value.length > 0) {
-      options.select(sources.value[0].path);
-    }
-  };
 
   const handleSelectPath = (path: string) => {
     options.select(path);
@@ -35,7 +29,6 @@ export function useSources(options: UseSourcesOptions) {
     try {
       const result = await api.addSource(path);
       options.showToast(`已新增來源，匯入 ${result.importedCount} 個項目`, 'success');
-      await loadSources();
       options.onChanged();
     } catch (e) {
       options.showToast('新增來源失敗: ' + String(e), 'error');
@@ -54,7 +47,6 @@ export function useSources(options: UseSourcesOptions) {
       const result = await api.removeSource(source.id);
       if (options.selectedPath()?.startsWith(source.path)) options.select(null);
       options.showToast(`已移除來源，清除 ${result.removedCount} 筆追蹤紀錄`, 'success');
-      await loadSources();
       options.onChanged();
     } catch (error) {
       options.showToast('移除來源失敗: ' + String(error), 'error');
@@ -65,10 +57,8 @@ export function useSources(options: UseSourcesOptions) {
   };
 
   return {
-    sources,
     isSourceBusy,
     sourceProgressLabel,
-    loadSources,
     handleSelectPath,
     handleAddSource,
     handleRemoveSource,
