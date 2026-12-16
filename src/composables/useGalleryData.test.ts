@@ -423,6 +423,20 @@ describe('useGalleryData', () => {
     expect(apiMock.getItems.mock.calls.map(args => args[0])).toEqual([0, 2, 2, 2, 1, 1, 0]);
   });
 
+  it('retries a moving pick, then refreshes the resolved page without forcing the pick again', async () => {
+    const gallery = useGalleryData(() => null, () => singleTag(7), () => '', () => 'name', () => 'asc', () => true);
+    const result = { ...page([item({ id: 403 })]), number: 1, totalPages: 5, totalElements: 900 };
+    apiMock.getItems.mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(result).mockResolvedValueOnce(result);
+    await gallery.gotoTagPage(2, 403);
+    expect(gallery.tagTotalCount.value).toBe(0);
+    await gallery.refresh();
+    expect(gallery.tagPage.value).toBe(1);
+    expect(gallery.itemsData.value[0].id).toBe(403);
+    await gallery.refresh();
+    expect(apiMock.getItems.mock.calls.map(args => [args[0], args[12]])).toEqual([[2, 403], [2, 403], [1, undefined]]);
+  });
+
   it('does not let an older tag page overwrite a newer page request', async () => {
     const firstPage = deferred<Page<Item>>();
     const secondPage = deferred<Page<Item>>();
@@ -549,6 +563,7 @@ describe('useGalleryData', () => {
       undefined,
       [],
       [],
+      undefined,
     );
     expect(gallery.filteredFileItems.value.map(value => value.name)).toEqual(['unmatched-name']);
     expect(gallery.tagTotalPages.value).toBe(3);
@@ -563,7 +578,7 @@ describe('useGalleryData', () => {
     await gallery.loadAll();
     await gallery.gotoTagPage(2);
     expect(apiMock.getItems).toHaveBeenLastCalledWith(2, 200, [1, 3], 'fileModifiedAt', 'desc',
-      undefined, undefined, false, 'keyword', undefined, [5, 7], [10]);
+      undefined, undefined, false, 'keyword', undefined, [5, 7], [10], undefined);
     expect(gallery.tagTotalCount.value).toBe(430);
   });
 
@@ -595,6 +610,7 @@ describe('useGalleryData', () => {
       true,
       [],
       [],
+      undefined,
     );
   });
 

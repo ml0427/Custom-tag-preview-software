@@ -235,6 +235,7 @@ export const api = {
         frequentOnly?: boolean,
         anyTagIds?: number[],
         excludeTagIds?: number[],
+        focusItemId?: number,
     ): Promise<Page<Item>> {
         return await invoke<Page<Item>>('get_items', {
             page,
@@ -242,6 +243,7 @@ export const api = {
             tagIds,
             ...(anyTagIds?.length ? { anyTagIds } : {}),
             ...(excludeTagIds?.length ? { excludeTagIds } : {}),
+            ...(focusItemId !== undefined ? { focusItemId } : {}),
             sortBy,
             sortDir,
             sourcePath,

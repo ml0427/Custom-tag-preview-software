@@ -1,9 +1,47 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { nextTick, ref } from 'vue';
 import type { FileItem } from '../api';
-import { useRandomOpen } from './useRandomOpen';
+import { useRandomFolderReturn, useRandomOpen } from './useRandomOpen';
 
 const file = { name: 'book.zip', path: 'C:/Library/book.zip', isDir: false } as FileItem;
 const folder = { name: 'Series', path: 'C:/Library/Series', isDir: true } as FileItem;
+
+describe('random folder return', () => {
+  it('restores nested picks only once, matching drive roots and path separators', async () => {
+    const source = ref<string | null>('C:/');
+    const { navigateDirectory, returningFolder } = useRandomFolderReturn(source);
+    navigateDirectory('C:/Library', true);
+    await nextTick();
+    navigateDirectory(folder.path, true);
+    await nextTick();
+    expect(returningFolder.value).toBeNull();
+    navigateDirectory('c:\\Library\\');
+    await nextTick();
+    expect(returningFolder.value).toBe(folder.path);
+    navigateDirectory('C:\\');
+    await nextTick();
+    expect(returningFolder.value).toBe('c:\\Library\\');
+    navigateDirectory('C:/Library');
+    await nextTick();
+    navigateDirectory('C:/');
+    await nextTick();
+    expect(returningFolder.value).toBeNull();
+  });
+
+  it('forgets the pick after switching to another branch, even with a shared prefix', async () => {
+    const source = ref<string | null>('C:/Library');
+    const { navigateDirectory, returningFolder } = useRandomFolderReturn(source);
+    navigateDirectory(folder.path, true);
+    await nextTick();
+    source.value = 'C:/Library/Series2';
+    await nextTick();
+    source.value = folder.path;
+    await nextTick();
+    navigateDirectory('C:/Library');
+    await nextTick();
+    expect(returningFolder.value).toBeNull();
+  });
+});
 
 describe('useRandomOpen', () => {
   afterEach(() => vi.restoreAllMocks());

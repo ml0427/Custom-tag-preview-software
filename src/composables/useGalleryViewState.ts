@@ -29,6 +29,13 @@ export interface GalleryScrollContextInput {
 
 const galleryScrollPositions = reactive(new Map<string, number>());
 
+/** Position a virtual row before it has a DOM element. Keep an already visible row still. */
+export function revealRowTop(row: number, pitch: number, height: number, current: number): number {
+  const top = row * pitch;
+  if (top >= current && top + pitch <= current + height) return current;
+  return Math.max(0, Math.round(top - Math.max(0, height - pitch) / 2));
+}
+
 export const buildGalleryScrollContextKey = ({
   viewMode,
   sourcePath,

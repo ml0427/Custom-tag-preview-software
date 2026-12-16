@@ -1,5 +1,29 @@
-import { ref } from 'vue';
+import { ref, watch, type Ref } from 'vue';
 import type { FileItem } from '../api';
+import { pathKey } from '../utils/pathKey';
+
+// A folder picked in either gallery opens in the workspace. Keep only picks
+// on the current branch, consuming each when we go back to its parent.
+export function useRandomFolderReturn(source: Ref<string | null>) {
+  const pending = new Set<string>();
+  const returningFolder = ref<string | null>(null);
+
+  const navigateDirectory = (path: string, random = false) => {
+    if (random) pending.add(pathKey(path));
+    source.value = path;
+  };
+
+  watch(source, (path, previous) => {
+    const parent = path && pathKey(path);
+    const child = previous && pathKey(previous);
+    returningFolder.value = parent && child && pending.has(child)
+      && child.slice(0, child.lastIndexOf('\\')) === parent ? previous : null;
+    for (const key of pending) {
+      if (!parent || (key !== parent && !parent.startsWith(key + '\\'))) pending.delete(key);
+    }
+  });
+  return { navigateDirectory, returningFolder };
+}
 
 export function useRandomOpen(options: {
   getItems: () => readonly FileItem[];

@@ -41,7 +41,9 @@ export function useVirtualScroll<T>(
   const visibleStart = computed(() => Math.max(0, Math.floor(scrollTop.value / rowHeight) - buffer));
   const visibleEnd = computed(() => {
     const len = items.value.length;
-    if (containerHeight.value <= 0) return Math.min(len, 30); // 初始沒量到高度時先顯示 30 筆
+    // Hidden galleries can reopen far from the first row. Keep both spacers
+    // consistent until ResizeObserver measures the visible height.
+    if (containerHeight.value <= 0) return Math.min(len, visibleStart.value + 30);
     return Math.min(
       len,
       Math.ceil((scrollTop.value + containerHeight.value) / rowHeight) + buffer
@@ -64,7 +66,7 @@ export function useVirtualScroll<T>(
    * 滾動到特定索引，確保該項目在可見範圍內
    */
   const scrollToIndex = (idx: number) => {
-    if (!outerRef.value) return;
+    if (!outerRef.value?.clientHeight) return;
     const rowTop = idx * rowHeight;
     const rowBottom = rowTop + rowHeight;
     const { scrollTop: st, clientHeight: ch } = outerRef.value;

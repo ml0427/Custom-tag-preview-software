@@ -3,6 +3,7 @@ import { ref, computed, reactive, nextTick, onBeforeUnmount, onMounted, onUnmoun
 import { type Item, type FileItem } from '../api';
 import { formatSize } from '../utils/format';
 import { useItemTypes } from '../composables/useItemTypes';
+import { revealRowTop } from '../composables/useGalleryViewState';
 import { ITEM_CATEGORIES_ENABLED } from '../featureFlags';
 import { useToast } from '../composables/useToast';
 import { useVirtualScroll } from '../composables/useVirtualScroll';
@@ -120,7 +121,15 @@ const {
   },
 });
 
-const restoreScrollPosition = () => {
+const restoreScrollPosition = (index?: number) => {
+  const outer = outerRef.value;
+  if (index !== undefined && outer?.clientHeight) {
+    const header = outer.querySelector('thead')?.offsetHeight ?? 0;
+    outer.scrollTop = revealRowTop(index, ROW_HEIGHT, outer.clientHeight - header, outer.scrollTop);
+    scrollTop.value = outer.scrollTop;
+    emitCurrentScrollPosition();
+    return;
+  }
   restoreScrollTop();
   nextTick(restoreScrollTop);
   requestAnimationFrame(restoreScrollTop);
@@ -476,6 +485,7 @@ void colPickerRef;
   width: 100%;
   height: 100%; /* 改用 100% 配合父層 flex */
   overflow-y: auto;
+  overflow-anchor: none;
   outline: none;
   background: transparent;
   border: 0;

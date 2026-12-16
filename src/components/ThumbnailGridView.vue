@@ -8,7 +8,7 @@ import { useThumbnailLoader } from '../composables/useThumbnailLoader';
 import { useFolderRuleActions } from '../composables/useFolderRuleActions';
 import { isReadableFileItem } from '../utils/readableItem';
 import { pathKey } from '../utils/pathKey';
-import type { Density } from '../composables/useGalleryViewState';
+import { revealRowTop, type Density } from '../composables/useGalleryViewState';
 import { gridInfoHeight, useVirtualGrid } from '../composables/useVirtualGrid';
 import ThumbnailCard from './ThumbnailCard.vue';
 
@@ -129,7 +129,18 @@ const resetObserverAndRestoreScroll = () => {
   });
 };
 
-const restoreScrollPosition = () => {
+const restoreScrollPosition = (index?: number) => {
+  const outer = outerRef.value;
+  if (index !== undefined && outer?.clientHeight) {
+    virtualGrid.updateContainerMetrics(outer);
+    const row = Math.floor(index / virtualColumnCount.value);
+    outer.scrollTop = revealRowTop(row, virtualRowHeight.value, outer.clientHeight, outer.scrollTop);
+    virtualGrid.setScrollTop(outer.scrollTop);
+    resizeAnchor = index;
+    resizedScrollTop = outer.scrollTop;
+    emitCurrentScrollPosition();
+    return;
+  }
   resetObserverAndRestoreScroll();
 };
 

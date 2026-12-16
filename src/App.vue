@@ -6,6 +6,7 @@ import { emptyFilter, retainTags, singleTag } from './utils/galleryFilters'
 import { useToast } from './composables/useToast'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useItemTypes } from './composables/useItemTypes'
+import { useRandomFolderReturn } from './composables/useRandomOpen'
 import ActivityBar from './components/ActivityBar.vue'
 import TagSidebar from './components/TagSidebar.vue'
 import SourcePanel from './components/SourcePanel.vue'
@@ -30,10 +31,12 @@ const tagsVisited = ref(false)
 const sourcePanel = ref<InstanceType<typeof SourcePanel> | null>(null)
 const tagSidebar = ref<InstanceType<typeof TagSidebar> | null>(null)
 const selectedSourcePath = ref<string | null>(null)
+const { navigateDirectory, returningFolder } = useRandomFolderReturn(selectedSourcePath)
 const allTags = ref<Tag[]>([])
 const workspaceGalleryRef = ref<InstanceType<typeof ItemGallery> | null>(null)
 const tagGalleryRef = ref<InstanceType<typeof ItemGallery> | null>(null)
 const lastMainView = ref<'workspace' | 'tags'>('workspace')
+const visibleGallery = computed(() => activePanel.value ?? lastMainView.value)
 const settingsRuleName = ref('comic')
 const { show: showToast } = useToast()
 
@@ -215,25 +218,28 @@ onUnmounted(() => {
       />
       <template v-else>
         <ItemGallery
-          v-show="activePanel === 'workspace' || (!activePanel && lastMainView === 'workspace')"
+          v-show="visibleGallery === 'workspace'"
+          :active="visibleGallery === 'workspace'"
           ref="workspaceGalleryRef"
           viewStateKey="workspace"
           :sourceStatus="sourceStatus"
           @retrySources="loadInitialSource"
           @addSource="addFirstSource"
           :sourcePath="selectedSourcePath"
+          :returningFolder="returningFolder"
           :allTags="allTags"
           @itemUpdated="handleGalleryItemUpdated"
           @itemDeleted="handleGalleryItemUpdated"
           @tagsChanged="handleTagsChanged"
-          @navigateDir="(path) => { selectedSourcePath = path; }"
+          @navigateDir="navigateDirectory"
           @jumpToTag="handleJumpToTag"
           @openFileHealth="activePanel = 'file-health'"
           @editRules="handleEditRules"
         />
         <ItemGallery
           v-if="tagsVisited"
-          v-show="activePanel === 'tags' || (!activePanel && lastMainView === 'tags')"
+          v-show="visibleGallery === 'tags'"
+          :active="visibleGallery === 'tags'"
           ref="tagGalleryRef"
           viewStateKey="tags"
           :sourcePath="null"
@@ -244,7 +250,7 @@ onUnmounted(() => {
           @itemUpdated="handleGalleryItemUpdated"
           @itemDeleted="handleGalleryItemUpdated"
           @tagsChanged="handleTagsChanged"
-          @navigateDir="(path) => { selectedSourcePath = path; openSidebar('workspace'); }"
+          @navigateDir="(path, random) => { navigateDirectory(path, random); openSidebar('workspace'); }"
           @jumpToTag="handleJumpToTag"
           @openFileHealth="activePanel = 'file-health'"
           @editRules="handleEditRules"

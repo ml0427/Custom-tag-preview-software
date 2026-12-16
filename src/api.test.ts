@@ -51,6 +51,13 @@ describe('api', () => {
     expect(invokeMock).toHaveBeenCalledWith('set_items_tag', { itemIds: [11, 12], tagId: 7, add: false });
   });
 
+  it('can locate a random pick within the filtered frequent results', async () => {
+    await api.getItems(1, 200, [1], 'openCount', 'desc', undefined, undefined, false, 'book', true, [2], [4], 403);
+    expect(invokeMock).toHaveBeenCalledWith('get_items', expect.objectContaining({
+      tagIds: [1], anyTagIds: [2], excludeTagIds: [4], search: 'book', frequentOnly: true, focusItemId: 403,
+    }));
+  });
+
   it('can request missing items for reconciliation views', async () => {
     invokeMock.mockResolvedValueOnce({
       content: [],

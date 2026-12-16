@@ -52,7 +52,7 @@ export function useGalleryData(
   const TAG_PAGE_SIZE = 200;
   let loadGeneration = 0;
   // The retry destination is not the last successfully rendered page.
-  let requestedTagPage = 0;
+  let requestedTagPage: { page: number; focusItemId?: number } = { page: 0 };
 
   const itemByPath = computed(() => {
     const index = new Map<string, Item>();
@@ -168,28 +168,30 @@ export function useGalleryData(
     }
   };
 
-  const gotoTagPage = async (page: number) => {
+  const gotoTagPage = async (page: number, focusItemId?: number) => {
     const filter = getFilter();
     if (!filter) return;
-    requestedTagPage = page;
+    requestedTagPage = { page, focusItemId };
     const context = beginLoad();
     const serverSortBy = context.frequentMode ? 'openCount'
       : context.sortBy === 'size' ? 'fileSize'
         : context.sortBy === 'date' ? 'fileModifiedAt' : 'name';
-    const fetchPage = (number: number) => api.getItems(
+    const fetchPage = (number: number, focus?: number) => api.getItems(
       number, TAG_PAGE_SIZE, filter.all, serverSortBy,
       context.frequentMode ? 'desc' : context.sortDir,
       undefined, undefined, false, context.search || undefined,
-      context.frequentMode ? true : undefined, filter.any, filter.exclude,
+      context.frequentMode ? true : undefined, filter.any, filter.exclude, focus,
     );
     try {
-      let result = await fetchPage(page);
+      let result = await fetchPage(page, focusItemId);
+      if (focusItemId !== undefined) page = result.number;
       if (isCurrent(context) && page >= Math.max(1, result.totalPages)) {
         page = Math.max(0, result.totalPages - 1);
-        requestedTagPage = page;
+        requestedTagPage = { page };
         result = await fetchPage(page);
       }
       if (!isCurrent(context)) return;
+      requestedTagPage = { page };
       itemsData.value = result.content;
       tagPage.value = page;
       tagTotalPages.value = Math.max(1, result.totalPages);
@@ -210,7 +212,7 @@ export function useGalleryData(
       itemsData.value = [];
       return gotoTagPage(0);
     }
-    requestedTagPage = 0;
+    requestedTagPage = { page: 0 };
     const context = beginLoad();
     const path = context.path;
     if (!path) {
@@ -242,7 +244,7 @@ export function useGalleryData(
     }
   };
 
-  const refresh = () => getFilter() ? gotoTagPage(requestedTagPage) : loadAll();
+  const refresh = () => getFilter() ? gotoTagPage(requestedTagPage.page, requestedTagPage.focusItemId) : loadAll();
 
   return {
     itemsData,

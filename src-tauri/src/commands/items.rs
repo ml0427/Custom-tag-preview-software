@@ -22,6 +22,7 @@ pub async fn get_items(
     sort_dir: Option<String>, source_path: Option<String>, item_type: Option<String>,
     include_missing: Option<bool>, search: Option<String>, frequent_only: Option<bool>,
     any_tag_ids: Option<Vec<i64>>, exclude_tag_ids: Option<Vec<i64>>,
+    focus_item_id: Option<i64>,
     pool: State<'_, SqlitePool>,
 ) -> Result<Page<Item>, String> {
     let filter = TagFilter {
@@ -30,7 +31,7 @@ pub async fn get_items(
         exclude: exclude_tag_ids.unwrap_or_default(),
     };
     query_items(&pool, page, size, filter, sort_by, sort_dir, source_path,
-        item_type, include_missing, search, frequent_only).await
+        item_type, include_missing, search, frequent_only, focus_item_id).await
 }
 
 #[derive(Default)]
@@ -44,9 +45,9 @@ async fn query_items(
     pool: &SqlitePool, page: i64, size: i64, mut filter: TagFilter, sort_by: Option<String>,
     sort_dir: Option<String>, source_path: Option<String>, item_type: Option<String>,
     include_missing: Option<bool>, search: Option<String>, frequent_only: Option<bool>,
+    focus_item_id: Option<i64>,
 ) -> Result<Page<Item>, String> {
     if page < 0 || !(1..=1000).contains(&size) { return Err("頁碼或每頁數量無效".into()); }
-    let offset = page.checked_mul(size).ok_or("頁碼過大")?;
     let col = match sort_by.as_deref() {
         Some("name") => "i.name COLLATE NOCASE",
         Some("fileSize") => "i.file_size",
@@ -112,8 +113,22 @@ async fn query_items(
             qb
         }};
     }
+    let order = format!("{col} {dir}, i.id ASC");
+    // A random pick may have crossed a page boundary after its open count
+    // increased. Locate it under the exact same filters and stable tie-breaker.
+    let page = if let Some(id) = focus_item_id {
+        let mut rank = build_query!(format!(
+            "SELECT pos FROM (SELECT i.id, ROW_NUMBER() OVER (ORDER BY {order}) - 1 AS pos FROM items i"
+        ));
+        rank.push(") WHERE id = ").push_bind(id);
+        let position = rank.build_query_scalar::<i64>().fetch_optional(pool).await.map_err(|e| e.to_string())?;
+        position.map_or(page, |pos| pos / size)
+    } else {
+        page
+    };
+    let offset = page.checked_mul(size).ok_or("頁碼過大")?;
     let mut qb = build_query!("SELECT i.* FROM items i");
-    qb.push(format!(" ORDER BY {col} {dir}, i.id ASC LIMIT "));
+    qb.push(format!(" ORDER BY {order} LIMIT "));
     qb.push_bind(size); qb.push(" OFFSET "); qb.push_bind(offset);
     let rows = qb.build().fetch_all(pool).await.map_err(|e| e.to_string())?;
     let ids: Vec<i64> = rows.iter().map(|row| row.get("id")).collect();
@@ -411,6 +426,38 @@ mod query_tests {
     }
 
     #[tokio::test]
+    async fn focused_frequent_page_follows_a_pick_under_the_same_filters() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = db::init_db(dir.path()).await.unwrap();
+        db::add_source(&pool, "C:/Library").await.unwrap();
+        let hidden = db::create_tag(&pool, "exclude").await.unwrap();
+        let mut ids = vec![];
+        for name in ["Book 0", "Book 1", "Book 2", "Book 3", "Book 4", "Unrelated"] {
+            let path = format!("C:/Library/{name}");
+            ids.push(db::insert_item(&pool, &path, "file", name, None, None, "now", None).await.unwrap());
+        }
+        change_items_tag(&pool, vec![ids[0]], hidden.id, true).await.unwrap();
+        sqlx::query("UPDATE items SET open_count=3").execute(&pool).await.unwrap();
+        let focused = |target| query_items(
+            &pool, 1, 2, TagFilter { exclude: vec![hidden.id], ..Default::default() },
+            Some("openCount".into()), Some("desc".into()), None, None, None,
+            Some("Book".into()), Some(true), Some(target),
+        );
+        let before = focused(ids[3]).await.unwrap();
+        assert_eq!((before.number, before.content[0].id), (1, ids[3]));
+        sqlx::query("UPDATE items SET open_count=open_count+1 WHERE id=?")
+            .bind(ids[3]).execute(&pool).await.unwrap();
+        let after = focused(ids[3]).await.unwrap();
+        assert_eq!((after.number, after.total_pages, after.total_elements), (0, 2, 4));
+        assert_eq!(after.content.iter().map(|i| i.id).collect::<Vec<_>>(), vec![ids[3], ids[1]]);
+        // Excluded and missing targets retain the requested page.
+        for id in [ids[0], ids[5], -1] {
+            let fallback = focused(id).await.unwrap();
+            assert_eq!((fallback.number, fallback.content[0].id), (1, ids[2]));
+        }
+    }
+
+    #[tokio::test]
     async fn combined_tag_groups_filter_before_counting_and_paging() {
         let dir = tempfile::tempdir().unwrap();
         let pool = db::init_db(dir.path()).await.unwrap();
@@ -436,11 +483,11 @@ mod query_tests {
             any: vec![tags[2], tags[3]],
             exclude: vec![tags[4]],
         };
-        let page = query_items(&pool, 1, 1, filter, Some("name".into()), Some("asc".into()), None, None, None, None, None).await.unwrap();
+        let page = query_items(&pool, 1, 1, filter, Some("name".into()), Some("asc".into()), None, None, None, None, None, None).await.unwrap();
         assert_eq!((page.total_pages, page.total_elements), (2, 2));
         assert_eq!(page.content[0].name, "C");
         let negative = TagFilter { exclude: vec![tags[4]], ..Default::default() };
-        let page = query_items(&pool, 0, 10, negative, None, None, None, None, None, Some("japan".into()), None).await.unwrap();
+        let page = query_items(&pool, 0, 10, negative, None, None, None, None, None, Some("japan".into()), None, None).await.unwrap();
         assert_eq!(page.total_elements, 4);
         assert_eq!(change_items_tag(&pool, vec![ids[1], ids[1], ids[2]], tags[2], true).await.unwrap(), 1);
         assert_eq!(change_items_tag(&pool, vec![ids[1], ids[2]], tags[2], false).await.unwrap(), 2);
@@ -485,10 +532,10 @@ mod query_tests {
             db::insert_item(&pool, &format!("C:/Library/{name}"), "file", name, None, None, "now", None).await.unwrap();
         }
 
-        let plain = query_items(&pool, 0, 20, TagFilter::default(), Some("name".into()), Some("asc".into()), None, None, None, Some("Z".into()), None).await.unwrap();
+        let plain = query_items(&pool, 0, 20, TagFilter::default(), Some("name".into()), Some("asc".into()), None, None, None, Some("Z".into()), None, None).await.unwrap();
         assert_eq!(plain.content.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(), [".z", "z.zip", "zebra.zip"]);
 
-        let extension = query_items(&pool, 0, 20, TagFilter::default(), Some("name".into()), Some("asc".into()), None, None, None, Some(".zip".into()), None).await.unwrap();
+        let extension = query_items(&pool, 0, 20, TagFilter::default(), Some("name".into()), Some("asc".into()), None, None, None, Some(".zip".into()), None, None).await.unwrap();
         assert_eq!(extension.content.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(), ["plain.zip", "z.zip", "zebra.zip"]);
     }
 
@@ -504,16 +551,16 @@ mod query_tests {
         db::insert_item(&mut *tx, "C:\\Library\\AB\\wrong.zip", "file", "wrong", Some(99999), None, "now", None).await.unwrap();
         tx.commit().await.unwrap();
         let started = std::time::Instant::now();
-        let result = query_items(&pool, 0, 200, TagFilter::default(), Some("fileSize".into()), Some("desc".into()), Some("C:/Library/A_".into()), None, None, Some("unique needle".into()), None).await.unwrap();
+        let result = query_items(&pool, 0, 200, TagFilter::default(), Some("fileSize".into()), Some("desc".into()), Some("C:/Library/A_".into()), None, None, Some("unique needle".into()), None, None).await.unwrap();
         assert_eq!(result.total_elements, 1); assert_eq!(result.content[0].name, "book 09999");
-        let all = query_items(&pool, 0, 200, TagFilter::default(), Some("fileSize".into()), Some("desc".into()), None, None, None, None, None).await.unwrap();
+        let all = query_items(&pool, 0, 200, TagFilter::default(), Some("fileSize".into()), Some("desc".into()), None, None, None, None, None, None).await.unwrap();
         assert_eq!(all.total_elements, 10000); assert_eq!(all.content.len(), 200); assert_eq!(all.content[0].name, "book 09999");
         println!("10k-row search + sorted first page: {:?}", started.elapsed());
         let tag = db::create_tag(&pool, "tag needle").await.unwrap();
         db::add_tag_to_item(&pool, result.content[0].id, tag.id).await.unwrap();
-        let tagged = query_items(&pool, 0, 200, TagFilter { all: vec![tag.id], ..Default::default() }, None, None, None, None, None, Some("tag needle".into()), None).await.unwrap();
+        let tagged = query_items(&pool, 0, 200, TagFilter { all: vec![tag.id], ..Default::default() }, None, None, None, None, None, Some("tag needle".into()), None, None).await.unwrap();
         assert_eq!(tagged.content.len(),1);
-        assert!(query_items(&pool,0,0,TagFilter::default(),None,None,None,None,None,None,None).await.is_err());
+        assert!(query_items(&pool, 0, 0, TagFilter::default(), None, None, None, None, None, None, None, None).await.is_err());
     }
 }
 

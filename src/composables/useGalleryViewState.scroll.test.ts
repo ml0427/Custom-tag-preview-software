@@ -1,6 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { computed, nextTick } from 'vue';
-import { buildGalleryScrollContextKey, useGalleryViewState } from './useGalleryViewState';
+import { buildGalleryScrollContextKey, revealRowTop, useGalleryViewState } from './useGalleryViewState';
+
+describe('revealing an off-screen pick', () => {
+  it('centers distant virtual rows without moving a fully visible one', () => {
+    expect(revealRowTop(2160, 56, 638, 0)).toBe(120669);
+    expect(revealRowTop(2, 300, 640, 560)).toBe(560);
+    expect(revealRowTop(2, 300, 640, 610)).toBe(430);
+    expect(revealRowTop(0, 56, 600, 12000)).toBe(0);
+  });
+
+  it('aligns oversized covers at the top', () => {
+    expect(revealRowTop(45, 550, 360, 0)).toBe(24750);
+  });
+});
 
 describe('useGalleryViewState scroll memory', () => {
   beforeEach(() => {

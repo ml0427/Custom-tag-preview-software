@@ -30,8 +30,10 @@ import { isReadableArchiveItem, isReadableFileItem } from '../utils/readableItem
 import { openFileAndRecord, recordOpenForPath } from '../utils/openTracking';
 
 const props = defineProps<{
+  active: boolean;
   sourcePath: string | null;
   sourceStatus?: SourceStatus;
+  returningFolder?: string | null;
   tagFilter?: TagFilter;
   viewStateKey?: string;
   allTags: Tag[];
@@ -42,7 +44,7 @@ const emit = defineEmits<{
   (e: 'addSource'): void;
   (e: 'retrySources'): void;
   (e: 'openTags'): void;
-  (e: 'navigateDir', path: string): void;
+  (e: 'navigateDir', path: string, random?: boolean): void;
   (e: 'jumpToTag', tagId: number): void;
   (e: 'openFileHealth'): void;
   (e: 'itemUpdated'): void;
@@ -169,8 +171,9 @@ const batchDelete = async () => {
 
 const ARCHIVE_EXTS = ['zip', 'rar', '7z', 'cbz', 'cbr'];
 const readerItem = ref<Item | null>(null);
+const pendingReveal = ref<string | null>(null);
 type ScrollRestorableView = {
-  restoreScrollPosition: () => void;
+  restoreScrollPosition: (index?: number) => void;
   captureScrollPosition: () => void;
 };
 const fileExplorerTableRef = ref<ScrollRestorableView | null>(null);
@@ -198,7 +201,17 @@ const restoreGalleryScrollPosition = () => {
 
 const handleReaderClose = () => {
   readerItem.value = null;
-  restoreGalleryScrollPosition();
+  if (!pendingReveal.value) restoreGalleryScrollPosition();
+};
+
+const revealSelection = async (path: string, afterMount = false) => {
+  await nextTick();
+  // On a return the virtual views restore their saved offset during mount.
+  // Let them measure the viewport first, then give the exact pick priority.
+  if (afterMount) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  if (!props.active || selectedFileItemPath.value !== path || readerItem.value) return;
+  const index = filteredFileItems.value.findIndex(item => item.path === path);
+  if (index >= 0) getActiveGalleryView()?.restoreScrollPosition(index);
 };
 
 const findDbItemForFileItem = (fileItem: FileItem): Item | null => {
@@ -261,14 +274,23 @@ const openReaderForFileItem = async (fileItem: FileItem): Promise<boolean> => {
   return true;
 };
 
+const refreshAfterOpen = (path: string) => {
+  // In a paged frequent view the increased count can move the pick to an earlier page.
+  if (pendingReveal.value === path && selectedFileItemPath.value === path &&
+      props.tagFilter && frequentMode.value && tagPage.value > 0) {
+    return gotoTagPage(tagPage.value, itemByPath.value.get(pathKey(path))?.id);
+  }
+  return refresh();
+};
+
 const recordItemOpen = async (path: string) => {
   await recordOpenForPath(path, api.recordItemOpen);
-  await refresh();
+  await refreshAfterOpen(path);
 };
 
 const openSystemFile = async (path: string) => {
   await openFileAndRecord(path, api.openFile, api.recordItemOpen);
-  await refresh();
+  await refreshAfterOpen(path);
 };
 
 const handleFileItemDblClick = async (item: FileItem) => {
@@ -297,10 +319,31 @@ const { isRandomOpening, openRandomItem } = useRandomOpen({
   )),
   openItem: async item => {
     selectPath(item.path);
+    pendingReveal.value = item.path;
+    if (item.isDir) {
+      emit('navigateDir', item.path, true);
+      return;
+    }
+    // Capture the pick rather than the old viewport if the reader closes before
+    // the open count has been saved. Recheck the final order after the refresh.
+    await revealSelection(item.path);
     await handleFileItemDblClick(item);
   },
   showToast,
 });
+
+watch([pendingReveal, readerItem, isRandomOpening, isLoading, externalChangesReady, () => props.active],
+  ([target, reader, opening, loading, ready, active]) => {
+    if (!target || reader || opening || loading || !ready || !active) return;
+    pendingReveal.value = null;
+    if (target === props.returningFolder && !selectedPaths.value.length) {
+      const key = pathKey(target);
+      const folder = filteredFileItems.value.find(item => item.isDir && pathKey(item.path) === key);
+      if (folder) selectPath(folder.path);
+    }
+    const selected = selectedFileItemPath.value;
+    if (selected && pathKey(selected) === pathKey(target)) void revealSelection(selected, true);
+  }, { flush: 'post' });
 
 const handleContextDetail = async (fileItem: FileItem) => {
   await openPreviewEditForFileItem(fileItem);
@@ -512,7 +555,10 @@ watch(() => selectedPaths.value.length, count => {
 });
 watch([() => props.sourcePath, tagFilterKey, gallerySearch, sortBy, sortDir, frequentMode],
   ([path, filter], [oldPath, oldFilter]) => {
-    if (path !== oldPath || filter !== oldFilter) clearSelection();
+    if (path !== oldPath || filter !== oldFilter) {
+      clearSelection();
+      pendingReveal.value = path !== oldPath ? props.returningFolder ?? null : null;
+    }
     if (path !== oldPath || filter !== null) loadAll();
   });
 
@@ -524,6 +570,7 @@ const parentPath = computed(() => {
   if (!props.sourcePath) return null;
   const p = props.sourcePath.replace(/[/\\]+$/, '');
   const lastSep = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+  if (lastSep === 2 && /^[a-z]:/i.test(p)) return p.slice(0, 3);
   return lastSep > 0 ? p.slice(0, lastSep) : null;
 });
 
