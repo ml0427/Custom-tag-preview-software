@@ -36,7 +36,6 @@ const emit = defineEmits<{
   (e: 'rename', item: FileItem, newName: string): void;
   (e: 'delete', item: FileItem): void;
   (e: 'deleteSelection'): void;
-  (e: 'metadataLookup', item: FileItem): void;
   (e: 'editRules', item: FileItem): void;
   (e: 'rulesApplied'): void;
   (e: 'scrollPositionChange', stateKey: string, scrollTop: number): void;
@@ -504,7 +503,6 @@ const startRenameCtx = () => {
       <button class="ctx-item" @click="emit('showDetails', contextMenu.item!); hideContextMenu()">查看詳情</button>
       <div class="ctx-divider"></div>
       <button class="ctx-item" @click="emit('detail', contextMenu.item!); hideContextMenu()">{{ contextMenu.item?.isDir ? '編輯標籤與備註…' : '編輯標籤…' }}</button>
-      <button class="ctx-item" @click="emit('metadataLookup', contextMenu.item!); hideContextMenu()">查詢網路標籤…</button>
       <button class="ctx-item" @click="applyRulesForItem(contextMenu.item!)">套用標籤規則</button>
       <button class="ctx-item" @click="emit('editRules', contextMenu.item!); hideContextMenu()">編輯標籤規則…</button>
       <div class="ctx-divider"></div>

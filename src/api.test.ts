@@ -156,43 +156,12 @@ describe('api', () => {
     });
   });
 
-  it('loads metadata provider definitions', async () => {
-    invokeMock.mockResolvedValueOnce([
-      {
-        id: 'wnacg',
-        displayName: 'WNACG',
-        adult: true,
-        supportsSearch: true,
-        supportsLookupByUrl: true,
-        supportsLookupById: true,
-        parserVersion: 'test',
-      },
-    ]);
+  it('queries only the local tag search command for suggestions', async () => {
+    const tags = [{ id: 7, name: '待閱讀' }];
+    invokeMock.mockResolvedValueOnce(tags);
 
-    const providers = await api.getMetadataProviders();
-
-    expect(invokeMock).toHaveBeenCalledWith('get_metadata_providers');
-    expect(providers[0].id).toBe('wnacg');
-  });
-
-  it('passes metadata lookup input to the backend', async () => {
-    invokeMock.mockResolvedValueOnce({
-      candidates: [],
-      messages: [],
-    });
-
-    const input = {
-      name: 'book.zip',
-      path: 'C:/Library/book.zip',
-      existingTags: ['artist-a'],
-      providerIds: ['wnacg', 'hitomi'],
-      query: 'book',
-      allowAdult: true,
-      limit: 5,
-    };
-
-    await api.lookupMetadata(input);
-
-    expect(invokeMock).toHaveBeenCalledWith('lookup_metadata', { input });
+    await expect(api.searchTags('閱讀')).resolves.toEqual(tags);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    expect(invokeMock).toHaveBeenCalledWith('search_tags', { query: '閱讀' });
   });
 });

@@ -6,7 +6,6 @@ describe('Archive Workbench Inspector', () => {
   const preview = readFileSync(new URL('./PreviewPane.vue', import.meta.url), 'utf8');
   const detailForm = readFileSync(new URL('./DetailFormLayout.vue', import.meta.url), 'utf8');
   const modalSources = [
-    'MetadataLookupModal.vue',
     'ItemDetailModal.vue',
     'ItemCategoryModal.vue',
     'FolderDetailModal.vue',

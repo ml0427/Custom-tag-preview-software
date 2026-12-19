@@ -7,7 +7,6 @@ import ThumbnailGridView from './ThumbnailGridView.vue';
 import ComicSlideReader from './ComicSlideReader.vue';
 import GalleryToolbar from './GalleryToolbar.vue';
 import GalleryInfoBar from './GalleryInfoBar.vue';
-import MetadataLookupModal from './MetadataLookupModal.vue';
 import AppIcon from './AppIcon.vue';
 import GalleryOptions from './GalleryOptions.vue';
 import QuickTagPane from './QuickTagPane.vue';
@@ -404,7 +403,6 @@ const handleDelete = async (fileItem: FileItem) => {
 };
 
 const previewTab = ref<'info' | 'edit'>('info');
-const metadataLookupItem = ref<Item | null>(null);
 
 const handleGalleryItemClick = (item: FileItem, event: MouseEvent) => {
   previewTab.value = 'info';
@@ -426,18 +424,6 @@ const openPreviewEditForFileItem = async (fileItem: FileItem) => {
     await loadAll();
   }
   openPreviewEdit(dbItem);
-};
-
-const handleMetadataLookup = async (fileItem: FileItem) => {
-  const dbItem = await getOrImportDbItem(fileItem);
-  if (!dbItem) return;
-  metadataLookupItem.value = dbItem;
-};
-
-const handleMetadataApplied = () => {
-  emit('tagsChanged');
-  emit('itemUpdated');
-  metadataLookupItem.value = null;
 };
 
 const handleSort = (col: string) => {
@@ -709,7 +695,6 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
           @read="handleReadFileItem"
           @showDetails="openDetails"
           @detail="handleContextDetail"
-          @metadataLookup="handleMetadataLookup"
           @editRules="handleEditRules"
           @rulesApplied="emit('itemUpdated'); emit('tagsChanged')"
           @rename="handleContextRename"
@@ -738,7 +723,6 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
           @read="handleReadFileItem"
           @showDetails="openDetails"
           @detail="handleContextDetail"
-          @metadataLookup="handleMetadataLookup"
           @editRules="handleEditRules"
           @rulesApplied="emit('itemUpdated'); emit('tagsChanged')"
           @rename="handleContextRename"
@@ -783,13 +767,6 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
     <ComicSlideReader
       :item="readerItem"
       @close="handleReaderClose"
-    />
-
-    <MetadataLookupModal
-      :visible="metadataLookupItem !== null"
-      :item="metadataLookupItem"
-      @close="metadataLookupItem = null"
-      @applied="handleMetadataApplied"
     />
   </div>
 </template>
