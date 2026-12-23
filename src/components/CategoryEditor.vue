@@ -60,9 +60,12 @@ const scopeSummary = computed(() => extensionCount.value === 0 ? '所有副檔�
                 <h2>{{ editorTitle }}</h2>
                 <p>{{ ruleCount }} 條標籤規則 · {{ scopeSummary }}</p>
             </div>
-            <button type="button" class="save-btn" :disabled="saving" @click="emit('save')">
-                {{ saving ? '儲存中…' : '儲存規則集' }}
-            </button>
+            <div class="form-actions">
+                <slot name="actions" />
+                <button type="button" class="save-btn" :disabled="saving" @click="emit('save')">
+                    儲存規則集
+                </button>
+            </div>
         </header>
 
         <details class="basic-settings" :open="isNew">
@@ -246,6 +249,7 @@ const scopeSummary = computed(() => extensionCount.value === 0 ? '所有副檔�
     border-bottom: 1px solid var(--line-default);
     background: var(--bg-app);
 }
+.form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .form-title-block { min-width: 0; }
 .form-title-block h2 { margin: 0 0 5px; color: var(--content-primary); font-size: 1.2rem; font-weight: 600; overflow-wrap: anywhere; }
 .form-title-block p,

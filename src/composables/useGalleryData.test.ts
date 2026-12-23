@@ -10,6 +10,11 @@ vi.mock('../api', async importOriginal => {
     ...actual,
     api: {
       listDirFiles: vi.fn(),
+      indexLocalFingerprints: vi.fn().mockResolvedValue(undefined),
+      getItemByPath: vi.fn(),
+      getFolderRulePreset: vi.fn(),
+      getItemTypes: vi.fn(),
+      intakeNewItems: vi.fn(),
       getItems: vi.fn(),
       getDirectoryItems: vi.fn(),
     },
@@ -88,6 +93,8 @@ describe('useGalleryData', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    apiMock.getItemTypes.mockResolvedValue([]);
+    apiMock.intakeNewItems.mockResolvedValue({ imported: [], matches: [] });
   });
 
   it('does not query the entire catalog before the startup source is known', async () => {
@@ -104,6 +111,44 @@ describe('useGalleryData', () => {
     expect(apiMock.getItems).not.toHaveBeenCalled();
     expect(apiMock.getDirectoryItems).toHaveBeenCalledExactlyOnceWith('C:/Library');
     expect(gallery.externalChangesReady.value).toBe(true);
+  });
+
+  it('imports only new paths while keeping edits, missing files and moves pending', async () => {
+    const moved = file('renamed.zip', 20, '2026-05-21 09:00');
+    const fresh = file('new.zip', 15, '2026-05-21 09:00');
+    const changed = { ...file('book.zip', 100, '2026-05-21 23:00'), modifiedSeconds: item({}).fileModifiedAt! + 1 };
+    const old = item({ id: 2, path: 'C:/Library/old.zip', fileSize: 20 });
+    const missing = item({ id: 3, path: 'C:/Library/gone.zip' });
+    const imported = item({ id: 4, path: fresh.path, fileSize: 15 });
+    apiMock.listDirFiles.mockResolvedValueOnce([moved, fresh, changed]);
+    apiMock.getDirectoryItems.mockResolvedValueOnce(directory([old, missing, item({})]));
+    apiMock.intakeNewItems.mockResolvedValueOnce({ imported: [imported], matches: [
+      { path: moved.path, originals: [{ id: old.id, path: old.path, verified: true }] },
+    ] });
+    const gallery = useGalleryData(() => 'C:/Library', () => null, () => '', () => 'name', () => 'asc');
+    await gallery.loadAll();
+    await vi.waitFor(() => expect(gallery.externalChangesReady.value).toBe(true));
+    expect(apiMock.intakeNewItems).toHaveBeenCalledWith([moved.path, fresh.path], []);
+    expect(gallery.itemsData.value.map(i => i.id)).toEqual([2, 3, 1, 4]);
+    expect(gallery.externalChanges.value.map(c => c.kind)).toEqual(['relocated', 'modified', 'missing']);
+    expect(apiMock.indexLocalFingerprints).toHaveBeenCalledWith([4]);
+  });
+
+  it('limits automatic tagging to the assigned preset and its extensions', async () => {
+    const rules = [{ name: 'books', matchType: 'contains', pattern: 'book', tagName: 'read' }];
+    apiMock.getItemTypes.mockResolvedValueOnce([{ id: 5, name: 'library', icon: '', displayName: 'Library',
+      isBuiltin: false, color: null, example: '', tagRules: rules, extensions: ['zip'] }]);
+    apiMock.getItemByPath.mockResolvedValueOnce(item({ itemType: 'folder', path: 'C:/Library' }));
+    apiMock.getFolderRulePreset.mockResolvedValueOnce({ folderItemId: 1, presetTypeId: 5,
+      presetName: 'library', presetDisplayName: 'Library', presetIcon: '',
+      applyToFiles: false, applyToSubfolders: false, fileExtensions: [] });
+    apiMock.listDirFiles.mockResolvedValueOnce([file('book.ZIP', 2, ''), file('book.txt', 3, '')]);
+    apiMock.getDirectoryItems.mockResolvedValueOnce(directory([]));
+    const gallery = useGalleryData(() => 'C:/Library', () => null, () => '', () => 'name', () => 'asc');
+    await gallery.loadAll();
+    await vi.waitFor(() => expect(gallery.externalChangesReady.value).toBe(true));
+    expect(apiMock.intakeNewItems).toHaveBeenCalledWith(['C:/Library/book.ZIP'], rules);
+    expect(apiMock.intakeNewItems).toHaveBeenCalledWith(['C:/Library/book.txt'], []);
   });
 
   it('loads filesystem and database items, then sorts the visible list', async () => {

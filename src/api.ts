@@ -33,6 +33,7 @@ export interface FileItem {
     isDir: boolean;
     fileSize: number | null;
     modifiedTime: string | null;
+    modifiedSeconds?: number | null;
     extension: string | null;
 }
 
@@ -365,8 +366,27 @@ export const api = {
         return await invoke<FileItem[]>('list_dir_files', { path });
     },
 
-    async quickImportItem(path: string): Promise<Item> {
-        return await invoke<Item>('quick_import_item', { path });
+    async intakeNewItems(paths: string[], rules: TagRuleInput[]): Promise<{
+        imported: Item[];
+        matches: { path: string; originals: { id: number; path: string; verified: boolean }[] }[];
+    }> {
+        return invoke('intake_new_items', { paths, rules });
+    },
+
+    async indexLocalFingerprints(ids: number[]): Promise<void> {
+        return invoke('index_local_fingerprints', { ids });
+    },
+
+    async confirmExternalMove(id: number, path: string): Promise<void> {
+        return invoke('confirm_external_move', { id, path });
+    },
+
+    async acceptExternalModification(path: string): Promise<void> {
+        return invoke('accept_external_modification', { path });
+    },
+
+    async quickImportItem(path: string, confirmed = false): Promise<Item> {
+        return await invoke<Item>('quick_import_item', { path, confirmed });
     },
 
     async recordItemOpen(path: string): Promise<void> {

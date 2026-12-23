@@ -47,8 +47,10 @@ pub async fn init_db(app_data_dir: &Path) -> Result<SqlitePool> {
 
     let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&pool).await?;
     if version > 1 { anyhow::bail!("資料庫版本較新，請使用較新版應用程式"); }
+    if version == 0 && existed { backup_database(&pool, app_data_dir, "before-migration").await?; }
+    sqlx::query("CREATE TABLE IF NOT EXISTS untracked_paths (path TEXT PRIMARY KEY)")
+        .execute(&pool).await?;
     if version == 1 { return Ok(pool); }
-    if existed { backup_database(&pool, app_data_dir, "before-migration").await?; }
     let mut tx = pool.begin().await?;
     backup_legacy_tables(&mut tx).await?;
 

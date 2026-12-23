@@ -113,16 +113,22 @@ export function useCategoryManage() {
     };
 
     const deleteType = async (t: ItemType) => {
-        if (t.isBuiltin) return;
-        if (!await confirmDialog(`確定刪除「${t.displayName}」規則集？\n已套用到項目的標籤不會自動移除；使用此規則集作為資料夾預設的綁定會被清除。`)) return;
+        if (saving.value) return false;
+        saving.value = true;
         try {
+            const warning = t.isBuiltin ? '這是內建規則集，刪除後不會自動恢復。' : '';
+            if (!await confirmDialog(`確定刪除「${t.displayName}」規則集？\n${warning}這會一併刪除其中的規則，並解除資料夾預設綁定。檔案與已套用的標籤都會保留。`)) return false;
             await api.deleteItemType(t.id);
             invalidate();
             await load(true);
-            selectFirst();
-            showToast('已刪除', 'success');
+            if (selected.value?.id === t.id) selectFirst();
+            showToast('已刪除規則集', 'success');
+            return true;
         } catch (e: any) {
             showToast('刪除失敗：' + (e?.message ?? e), 'error');
+            return false;
+        } finally {
+            saving.value = false;
         }
     };
 

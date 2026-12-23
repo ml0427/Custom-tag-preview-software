@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue';
 import { useExternalChanges } from '../composables/useExternalChanges';
+import { relocationLabel } from '../composables/externalDiff';
 import AppIcon from './AppIcon.vue';
 
 const props = defineProps<{
@@ -12,17 +13,19 @@ const {
   counts,
   isLoading,
   isFixing,
-  lastFixResult,
+  loadError,
   refresh,
-  fixAll,
+  recheck,
+  confirmMove,
   importOne,
   removeMissingOne,
-  syncFolderOf,
+  acceptModification,
   dismissOne,
 } = useExternalChanges(() => props.sourcePath);
 
 watch(() => props.sourcePath, () => { refresh(); }, { immediate: true });
 
+const relocatedList = computed(() => changes.value.filter(c => c.kind === 'relocated'));
 const untrackedList = computed(() => changes.value.filter(c => c.kind === 'untracked'));
 const missingList = computed(() => changes.value.filter(c => c.kind === 'missing'));
 const modifiedList = computed(() => changes.value.filter(c => c.kind === 'modified'));
@@ -35,7 +38,7 @@ const hasAny = computed(() => changes.value.length > 0);
     <header class="health-header">
       <div>
         <h1 class="page-title">檔案健檢</h1>
-        <p class="page-copy">比對磁碟與資料庫狀態，集中處理新增、遺失與內容變更。</p>
+        <p class="page-copy">新項目會自動匯入。疑似移動、改名、遺失或內容變更的項目待你確認。</p>
       </div>
     </header>
     <section class="health-section ext-section">
@@ -43,7 +46,7 @@ const hasAny = computed(() => changes.value.length > 0);
         <div class="section-title-row">
           <h2 class="section-title">外部更動</h2>
           <span v-if="props.sourcePath" class="section-count">
-            未追蹤 {{ counts.untracked }} ・ 找不到 {{ counts.missing }} ・ 已變更 {{ counts.modified }}
+            移動或改名 {{ counts.relocated }} ・ 未追蹤 {{ counts.untracked }} ・ 找不到 {{ counts.missing }} ・ 已變更 {{ counts.modified }}
           </span>
           <span v-else class="section-count muted">尚未選擇工作目錄</span>
         </div>
@@ -51,16 +54,8 @@ const hasAny = computed(() => changes.value.length > 0);
           <button
             class="ghost-btn"
             :disabled="!props.sourcePath || isLoading || isFixing"
-            @click="refresh"
+            @click="recheck"
           >重新檢查</button>
-          <button
-            class="primary-btn"
-            :disabled="!props.sourcePath || isLoading || !hasAny || isFixing"
-            @click="fixAll"
-            title="對目前資料夾跑一次增量掃描，三類更動會一起處理"
-          >
-            {{ isFixing ? '修復中…' : '全部修復' }}
-          </button>
         </div>
       </header>
 
@@ -74,15 +69,43 @@ const hasAny = computed(() => changes.value.length > 0);
           <p>檢查中…</p>
         </div>
 
+        <p v-else-if="loadError" role="alert" class="state-center">檢查失敗，請確認目錄可讀後重新檢查。</p>
+
         <div v-else-if="!hasAny" class="state-center">
           <div class="state-icon"><AppIcon name="check" :size="28" :stroke-width="2.2" /></div>
-          <p class="state-msg">沒有偵測到外部更動</p>
-          <p v-if="lastFixResult" class="state-hint">
-            上次修復：新增 {{ lastFixResult.added }} ・ 更新 {{ lastFixResult.updated }} ・ 移除 {{ lastFixResult.removed }}
-          </p>
+          <p class="state-msg">目前沒有待處理的更動</p>
         </div>
 
         <div v-else class="ext-groups">
+          <div v-if="relocatedList.length" class="ext-group">
+            <div class="group-title">
+              <span class="kind-badge kind-modified">可能移動或改名</span>
+              <span class="group-count">{{ relocatedList.length }}</span>
+              <span class="group-desc">確認原位置後，標籤、備註與開啟次數會沿用到新位置。</span>
+            </div>
+            <ul class="change-list">
+              <li v-for="change in relocatedList" :key="change.path" class="change-row relocation">
+                <strong class="location">新位置：{{ change.path }}</strong>
+                <div v-for="original in change.originals" :key="original.id" class="candidate">
+                  <div class="change-info">
+                    <span class="location">原位置：{{ original.path }}</span>
+                    <span class="evidence">
+                      疑似{{ relocationLabel(original.path, change.path) }} ·
+                      {{ original.verified ? '檔案內容相同' : '僅大小相同，無原始指紋，請自行核對' }}
+                    </span>
+                  </div>
+                  <button class="action-btn primary" :disabled="isFixing" @click="confirmMove(original, change.path)">
+                    沿用此紀錄
+                  </button>
+                </div>
+                <div class="change-actions">
+                  <button class="action-btn ghost" :disabled="isFixing" @click="importOne(change.path)">視為不同檔案並匯入</button>
+                  <button class="action-btn ghost" :disabled="isFixing" @click="dismissOne(change)">略過</button>
+                </div>
+              </li>
+            </ul>
+          </div>
+
           <div v-if="untrackedList.length" class="ext-group">
             <div class="group-title">
               <span class="kind-badge kind-untracked">未追蹤</span>
@@ -139,9 +162,9 @@ const hasAny = computed(() => changes.value.length > 0);
                   <button
                     class="action-btn primary"
                     :disabled="isFixing"
-                    @click="syncFolderOf(change.path)"
-                    title="對該檔案所在資料夾跑一次增量掃描，會順便處理同資料夾的其他更動"
-                  >同步所在資料夾</button>
+                    @click="acceptModification(change.path)"
+                    title="只更新這個檔案的資料庫紀錄"
+                  >更新此紀錄</button>
                   <button class="action-btn ghost" :disabled="isFixing" @click="dismissOne(change)">略過</button>
                 </div>
               </li>
@@ -251,20 +274,6 @@ const hasAny = computed(() => changes.value.length > 0);
   flex-shrink: 0;
 }
 
-.primary-btn {
-  background: var(--accent-bg-subtle);
-  border: 1px solid var(--accent);
-  color: var(--accent-hover);
-  padding: 7px 16px;
-  border-radius: 8px;
-  font-size: 0.85rem;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 0.15s;
-}
-.primary-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-.primary-btn:hover:not(:disabled) { background: var(--accent-bg-strong); }
-
 .ghost-btn {
   background: transparent;
   border: 1px solid var(--border-default);
@@ -296,7 +305,6 @@ const hasAny = computed(() => changes.value.length > 0);
   color: var(--text-secondary);
 }
 .state-msg { font-size: 0.95rem; }
-.state-hint { font-size: 0.78rem; opacity: 0.6; }
 
 .spinner {
   width: 28px;
@@ -381,6 +389,23 @@ const hasAny = computed(() => changes.value.length > 0);
   background: var(--bg-surface, transparent);
 }
 .change-row:last-child { border-bottom: none; }
+
+.relocation {
+  flex-direction: column;
+  align-items: stretch;
+  font-size: 0.86rem;
+}
+
+.candidate {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-left: 12px;
+  border-left: 2px solid var(--accent);
+}
+
+.location { overflow-wrap: anywhere; }
+.evidence { color: var(--text-secondary); font-size: 0.8rem; }
 
 .change-info {
   flex: 1;

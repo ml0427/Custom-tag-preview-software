@@ -49,6 +49,10 @@ pub async fn untrack_item(
     app: AppHandle,
     debug_state: State<'_, DebugState>,
 ) -> Result<(), String> {
+    if Path::new(&path).try_exists().map_err(|e| e.to_string())? {
+        sqlx::query("INSERT OR IGNORE INTO untracked_paths(path) VALUES (?)")
+            .bind(db::path_key(&path)).execute(&*pool).await.map_err(|e| e.to_string())?;
+    }
     let outcome = db::delete_item_by_path_with_cache(&pool, &thumb_cache_dir(&app), &path)
         .await
         .map_err(|e| e.to_string())?;

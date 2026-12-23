@@ -1,5 +1,7 @@
 mod debug;
 mod duplicates;
+mod external;
+mod intake;
 mod filesystem;
 mod folder_rule_presets;
 mod helpers;
@@ -14,6 +16,8 @@ mod tags;
 
 pub use debug::*;
 pub use duplicates::*;
+pub use external::*;
+pub use intake::*;
 pub use filesystem::*;
 pub use folder_rule_presets::*;
 pub use item_lifecycle::*;

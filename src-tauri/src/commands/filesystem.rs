@@ -64,7 +64,7 @@ pub async fn open_in_explorer(path: String) -> Result<(), String> {
     Ok(())
 }
 
-async fn import_or_refresh_item(path: &str, pool: &SqlitePool) -> Result<Item, String> {
+async fn import_or_refresh_item(path: &str, pool: &SqlitePool, confirmed: bool) -> Result<Item, String> {
     use std::time::UNIX_EPOCH;
     let p = std::path::Path::new(path);
     if !p.exists() {
@@ -93,9 +93,12 @@ async fn import_or_refresh_item(path: &str, pool: &SqlitePool) -> Result<Item, S
     let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM items WHERE REPLACE(path, '\\', '/') = ? COLLATE NOCASE")
         .bind(db::path_key(path)).fetch_optional(pool).await.map_err(|e| e.to_string())?;
     let id = if let Some(id) = existing {
-        db::update_item_size_mtime(pool, id, file_size, mtime_unix).await.map_err(|e| e.to_string())?;
+        // Opening a file must not silently accept an external edit.
         id
     } else {
+        if !confirmed && !is_dir && super::external::has_original(path, pool).await? {
+            return Err("請先在檔案健檢確認移動或改名".into());
+        }
         let inserted = db::insert_item(pool, path, item_type, &name, file_size, Some(mtime_unix), &import_at, None)
             .await.map_err(|e| e.to_string())?;
         if inserted != 0 { inserted } else {
@@ -111,8 +114,11 @@ async fn import_or_refresh_item(path: &str, pool: &SqlitePool) -> Result<Item, S
 }
 
 #[tauri::command]
-pub async fn quick_import_item(path: String, pool: State<'_, SqlitePool>) -> Result<Item, String> {
-    import_or_refresh_item(&path, &pool).await
+pub async fn quick_import_item(path: String, confirmed: Option<bool>, pool: State<'_, SqlitePool>) -> Result<Item, String> {
+    let item = import_or_refresh_item(&path, &pool, confirmed.unwrap_or(false)).await?;
+    sqlx::query("DELETE FROM untracked_paths WHERE path=?").bind(db::path_key(&path))
+        .execute(&*pool).await.map_err(|e| e.to_string())?;
+    Ok(item)
 }
 
 #[tauri::command]
@@ -121,7 +127,7 @@ pub async fn record_item_open(path: String, pool: State<'_, SqlitePool>) -> Resu
 }
 
 async fn record_item_open_by_path(path: &str, pool: &SqlitePool) -> Result<(), String> {
-    let item = import_or_refresh_item(path, pool).await?;
+    let item = import_or_refresh_item(path, pool, false).await?;
     db::increment_item_open_count(pool, item.id)
         .await
         .map_err(|e| e.to_string())
@@ -164,6 +170,9 @@ pub async fn list_dir_files(path: String) -> Result<Vec<crate::models::FileItem>
             is_dir,
             file_size,
             modified_time,
+            modified_seconds: metadata.modified().ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64),
             extension,
         };
         if is_dir {
@@ -235,7 +244,7 @@ mod tests {
         let original = file.to_string_lossy().replace('\\', "/");
         let id = db::insert_item(&pool, &original, "file", "Custom name", Some(7), None, "old", None).await.unwrap();
         sqlx::query("UPDATE items SET note='Keep',open_count=5 WHERE id=?").bind(id).execute(&pool).await.unwrap();
-        let item = import_or_refresh_item(&file.to_string_lossy(), &pool).await.unwrap();
+        let item = import_or_refresh_item(&file.to_string_lossy(), &pool, false).await.unwrap();
         assert_eq!(item.id, id);
         assert_eq!(item.name, "Custom name");
         assert_eq!(item.note.as_deref(), Some("Keep"));

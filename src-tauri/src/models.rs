@@ -46,6 +46,7 @@ pub struct FileItem {
     pub is_dir: bool,
     pub file_size: Option<u64>,
     pub modified_time: Option<String>,
+    pub modified_seconds: Option<i64>,
     pub extension: Option<String>,
 }
 

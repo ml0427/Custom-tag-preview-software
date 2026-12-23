@@ -1,52 +1,11 @@
-import { ref, computed } from 'vue';
-import { api, type DirectoryPage, type FileItem, type Item, type ItemType } from '../api';
+import { ref, computed, getCurrentScope, onScopeDispose } from 'vue';
+import { api, type DirectoryPage, type Item, type ItemType } from '../api';
 import { pathKey } from '../utils/pathKey';
 import { useToast } from './useToast';
 import { resolveEffectiveItemRules } from '../utils/effectiveItemRules';
-
-export type ExternalChangeKind = 'untracked' | 'missing' | 'modified';
-
-export interface ExternalChange {
-  kind: ExternalChangeKind;
-  path: string;
-  name: string;
-  itemType: 'file' | 'folder';
-  message: string;
-}
-
-const parentPathKey = (path: string): string => {
-  const normalized = path.replace(/[\\/]+$/, '').replace(/\\/g, '/');
-  const index = normalized.lastIndexOf('/');
-  return index > 0 ? pathKey(normalized.slice(0, index)) : '';
-};
-
-const parentDir = (path: string): string => {
-  const normalized = path.replace(/[\\/]+$/, '');
-  const idx = Math.max(normalized.lastIndexOf('\\'), normalized.lastIndexOf('/'));
-  return idx > 0 ? normalized.slice(0, idx) : normalized;
-};
-
-export const getDistinctModifiedDirectories = (changes: readonly ExternalChange[]): string[] => {
-  const directories = new Map<string, string>();
-  for (const change of changes) {
-    if (change.kind !== 'modified') continue;
-    const directory = parentDir(change.path);
-    if (directory) directories.set(pathKey(directory), directory);
-  }
-
-  // Every ancestor is a shorter key ending at a path separator.
-  return [...directories.entries()]
-    .filter(([key]) => {
-      for (let i = key.indexOf('\\'); i !== -1; i = key.indexOf('\\', i + 1)) {
-        if (directories.has(key.slice(0, i))) return false;
-      }
-      return true;
-    })
-    .sort(([a], [b]) => a.length - b.length || a.localeCompare(b))
-    .map(([, directory]) => directory);
-};
-
-const FIX_CONCURRENCY = 10;
+import { reconcileDirectory } from './reconcileDirectory';
+import type { ExternalChange, OriginalFile } from './externalDiff';
+export { computeExternalChanges, type ExternalChange, type ExternalChangeKind } from './externalDiff';
 
 // Both the gallery and health check compare a single directory listing. Stop
 // fetching pages once a newer navigation or refresh supersedes this request.
@@ -66,81 +25,19 @@ export async function finishDirectoryItems(
   return items;
 }
 
-const runInBatches = async <T>(
-  items: T[],
-  batchSize: number,
-  worker: (item: T) => Promise<void>,
-) => {
-  for (let index = 0; index < items.length; index += batchSize) {
-    await Promise.all(items.slice(index, index + batchSize).map(worker));
-  }
-};
-
-export function computeExternalChanges(
-  sourcePath: string,
-  fileItems: FileItem[],
-  dbItems: Item[],
-): ExternalChange[] {
-  const fsByPath = new Map(fileItems.map(item => [pathKey(item.path), item]));
-  const dbByPath = new Map(dbItems.map(item => [pathKey(item.path), item]));
-  const changes: ExternalChange[] = [];
-
-  for (const fileItem of fileItems) {
-    const dbItem = dbByPath.get(pathKey(fileItem.path));
-    if (!dbItem) {
-      changes.push({
-        kind: 'untracked',
-        path: fileItem.path,
-        name: fileItem.name,
-        itemType: fileItem.isDir ? 'folder' : 'file',
-        message: '檔案系統有項目，但資料庫尚未追蹤',
-      });
-      continue;
-    }
-    if (!fileItem.isDir && dbItem.itemType === 'file') {
-      const fsMtime = fileItem.modifiedTime ? Math.floor(new Date(fileItem.modifiedTime).getTime() / 1000) : null;
-      const sizeChanged = dbItem.fileSize !== null && fileItem.fileSize !== null && dbItem.fileSize !== fileItem.fileSize;
-      const mtimeChanged = dbItem.fileModifiedAt !== null && fsMtime !== null && Math.abs(dbItem.fileModifiedAt - fsMtime) > 90;
-      if (sizeChanged || mtimeChanged) {
-        changes.push({
-          kind: 'modified',
-          path: fileItem.path,
-          name: fileItem.name,
-          itemType: 'file',
-          message: '磁碟上的大小或修改時間和資料庫紀錄不同',
-        });
-      }
-    }
-  }
-
-  const currentKey = pathKey(sourcePath);
-  for (const dbItem of dbItems) {
-    if (parentPathKey(dbItem.path) !== currentKey) continue;
-    if (!fsByPath.has(pathKey(dbItem.path))) {
-      changes.push({
-        kind: 'missing',
-        path: dbItem.path,
-        name: dbItem.name,
-        itemType: dbItem.itemType,
-        message: '資料庫有紀錄，但目前目錄中找不到項目',
-      });
-    }
-  }
-
-  return changes;
-}
-
 export function useExternalChanges(sourcePath: () => string | null) {
-  const { show } = useToast();
+  const { show, confirm } = useToast();
   const changes = ref<ExternalChange[]>([]);
   const isLoading = ref(false);
   const isFixing = ref(false);
-  const lastFixResult = ref<{ added: number; updated: number; removed: number } | null>(null);
+  const loadError = ref(false);
   const dismissedKeys = ref<Set<string>>(new Set());
   let itemTypesCache: ItemType[] | null = null;
   let refreshToken = 0;
+  if (getCurrentScope()) onScopeDispose(() => { refreshToken++; });
 
   const counts = computed(() => ({
+    relocated: changes.value.filter(c => c.kind === 'relocated').length,
     untracked: changes.value.filter(c => c.kind === 'untracked').length,
     missing: changes.value.filter(c => c.kind === 'missing').length,
     modified: changes.value.filter(c => c.kind === 'modified').length,
@@ -154,7 +51,7 @@ export function useExternalChanges(sourcePath: () => string | null) {
   };
 
   const importUntrackedItem = async (path: string): Promise<void> => {
-    const item = await api.quickImportItem(path);
+    const item = await api.quickImportItem(path, true);
     const types = await getItemTypes();
     const rules = await resolveEffectiveItemRules(item, types);
     if (rules.length > 0) await api.applyRulesToItem(item.id, rules);
@@ -162,6 +59,7 @@ export function useExternalChanges(sourcePath: () => string | null) {
 
   const refresh = async () => {
     const token = ++refreshToken;
+    loadError.value = false;
     const path = sourcePath();
     if (!path) {
       changes.value = [];
@@ -178,113 +76,63 @@ export function useExternalChanges(sourcePath: () => string | null) {
       if (!current()) return;
       const dbItems = await finishDirectoryItems(path, first, current);
       if (!current()) return;
-      const detected = computeExternalChanges(path, fileItems, dbItems);
+      const { changes: detected } = await reconcileDirectory(path, fileItems, dbItems, current);
+      if (!current()) return;
       changes.value = detected.filter(c => !dismissedKeys.value.has(changeKey(c)));
     } catch (e) {
       if (token !== refreshToken || sourcePath() !== path) return;
       console.error('[useExternalChanges] refresh failed', e);
+      loadError.value = true;
       changes.value = [];
     } finally {
       if (token === refreshToken) isLoading.value = false;
     }
   };
 
-  const fixAll = async () => {
-    const path = sourcePath();
-    if (!path) return;
+  const perform = async (action: () => Promise<void>, success: string, question?: string) => {
+    if (isFixing.value || isLoading.value) return;
     isFixing.value = true;
-
-    let added = 0, removed = 0, updated = 0, errors = 0;
-    const snapshot = [...changes.value];
-    const modifiedDirectories = getDistinctModifiedDirectories(snapshot);
+    const token = refreshToken;
     try {
-      await runInBatches(snapshot.filter(change => change.kind !== 'modified'), FIX_CONCURRENCY, async change => {
-        try {
-          if (change.kind === 'untracked') {
-            await importUntrackedItem(change.path);
-            added++;
-          } else if (change.kind === 'missing') {
-            await api.untrackItem(change.path, { allowMissing: true });
-            removed++;
-          }
-        } catch (e) {
-          errors++;
-          console.error(`[useExternalChanges] fixAll item failed: ${change.path}`, e);
-        }
-      });
-
-      for (const directory of modifiedDirectories) {
-        try {
-          const result = await api.incrementalScan(directory);
-          added += result.added ?? 0;
-          updated += result.updated ?? 0;
-          removed += result.removed ?? 0;
-        } catch (e) {
-          errors++;
-          console.error(`[useExternalChanges] fixAll directory failed: ${directory}`, e);
-        }
-      }
-
-      lastFixResult.value = { added, updated, removed };
-      dismissedKeys.value.clear();
-      const errMsg = errors > 0 ? `（${errors} 項失敗）` : '';
-      show(`已修復：新增 ${added}、更新 ${updated}、移除 ${removed}${errMsg}`, errors > 0 ? 'error' : 'success');
-      await refresh();
+      if (question && (!await confirm(question) || token !== refreshToken)) return;
+      await action();
+      show(success, 'success');
     } catch (e) {
-      console.error('[useExternalChanges] fixAll failed', e);
-      show('全部修復失敗', 'error');
+      show('操作失敗，請重新確認：' + String(e), 'error');
     } finally {
       isFixing.value = false;
     }
+    if (token === refreshToken) await refresh();
   };
 
-  const importOne = async (path: string) => {
-    isFixing.value = true;
-    try {
-      await importUntrackedItem(path);
-      show('已匯入', 'success');
-      await refresh();
-    } catch (e) {
-      console.error('[useExternalChanges] importOne failed', e);
-      show('匯入失敗', 'error');
-    } finally {
-      isFixing.value = false;
-    }
-  };
+  const importOne = (path: string) => perform(() => importUntrackedItem(path), '已匯入');
 
-  const removeMissingOne = async (path: string) => {
-    isFixing.value = true;
-    try {
+  const removeMissingOne = (path: string) => perform(
+    async () => {
+      const directory = sourcePath();
+      const token = refreshToken;
+      if (!directory) throw new Error('請重新選擇工作目錄');
+      const files = await api.listDirFiles(directory);
+      if (token !== refreshToken || directory !== sourcePath()) throw new Error('工作目錄已變更');
+      if (files.some(file => pathKey(file.path) === pathKey(path))) throw new Error('項目已恢復，保留原紀錄');
       await api.untrackItem(path, { allowMissing: true });
-      show('已移除紀錄', 'success');
-      await refresh();
-    } catch (e) {
-      console.error('[useExternalChanges] removeMissingOne failed', e);
-      show('移除失敗', 'error');
-    } finally {
-      isFixing.value = false;
-    }
-  };
+    }, '已移除紀錄',
+    '確定移除紀錄？\n' + path + '\n此項目的標籤關聯、備註與開啟次數會一併移除。若檔案已移動，請先到新位置檢查。',
+  );
 
-  const syncFolderOf = async (filePath: string) => {
-    const dir = parentDir(filePath);
-    if (!dir) return;
-    isFixing.value = true;
-    try {
-      const result = await api.incrementalScan(dir);
-      lastFixResult.value = {
-        added: result.added ?? 0,
-        updated: result.updated ?? 0,
-        removed: result.removed ?? 0,
-      };
-      show(`已同步所在資料夾：更新 ${result.updated ?? 0}`, result.cancelled ? 'info' : 'success');
-      await refresh();
-    } catch (e) {
-      console.error('[useExternalChanges] syncFolderOf failed', e);
-      show('同步失敗', 'error');
-    } finally {
-      isFixing.value = false;
-    }
+  const acceptModification = (path: string) => perform(
+    () => api.acceptExternalModification(path), '已更新這個檔案的紀錄',
+  );
+
+  const confirmMove = (original: OriginalFile, path: string) => perform(
+    () => api.confirmExternalMove(original.id, path), '已更新路徑並保留原紀錄',
+    (original.verified ? '兩個檔案內容相同。' : '僅檔案大小相同，無法驗證內容。') +
+    '確定是同一個檔案並沿用原標籤與備註？\n原位置：' + original.path + '\n新位置：' + path,
+  );
+
+  const recheck = () => {
+    dismissedKeys.value.clear();
+    return refresh();
   };
 
   const dismissOne = (change: ExternalChange) => {
@@ -298,12 +146,13 @@ export function useExternalChanges(sourcePath: () => string | null) {
     counts,
     isLoading,
     isFixing,
-    lastFixResult,
+    loadError,
     refresh,
-    fixAll,
+    recheck,
+    confirmMove,
     importOne,
     removeMissingOne,
-    syncFolderOf,
+    acceptModification,
     dismissOne,
   };
 }

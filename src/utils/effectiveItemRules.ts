@@ -20,7 +20,7 @@ export const findNearestTrackedParent = async (path: string): Promise<Item | nul
   let currentPath = path;
   while (true) {
     const parentPath = parentPathOf(currentPath);
-    if (!parentPath) return null;
+    if (!parentPath || parentPath === currentPath) return null;
 
     const parent = await api.getItemByPath(parentPath);
     if (parent?.itemType === 'folder') return parent;

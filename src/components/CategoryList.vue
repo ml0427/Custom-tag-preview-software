@@ -63,12 +63,11 @@ const formatRuleCount = (type: ItemType) => `${type.tagRules.length} 規則`;
                 </span>
                 <span v-if="type.isBuiltin" class="builtin-badge">內建</span>
                 <button
-                    v-else
                     type="button"
                     class="del-btn"
                     @click.stop="emit('delete', type)"
                     title="刪除規則集"
-                    aria-label="刪除規則集"
+                    :aria-label="`刪除「${type.displayName}」規則集`"
                 >✕</button>
             </div>
         </div>

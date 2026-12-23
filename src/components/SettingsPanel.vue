@@ -54,11 +54,9 @@ const saveRuleSet = async () => {
 };
 const deleteRuleSet = async () => {
   if (!selected.value || saving.value) return;
-  const previousId = selected.value.id;
-  await deleteType(selected.value);
-  if (!itemTypes.value.some(type => type.id === previousId)) {
+  if (await deleteType(selected.value)) {
     emit('categorySaved');
-    if (selected.value) emit('ruleSelected', selected.value.name);
+    emit('ruleSelected', selected.value?.name ?? '');
   }
 };
 
@@ -184,6 +182,7 @@ const currentSection = computed(() => settingsSections.find(section => section.i
     <div class="settings-shell">
       <nav class="settings-rail" aria-label="設定分類">
         <span class="nav-group-label">標籤規則</span>
+        <span v-if="rulesReady && !itemTypes.length" class="nav-group-label" role="status">尚無規則集</span>
         <button
           v-for="type in itemTypes"
           :key="type.id"
@@ -236,10 +235,13 @@ const currentSection = computed(() => settingsSections.find(section => section.i
             @addRule="addRule"
             @removeRule="removeRule"
             @save="saveRuleSet"
-          />
-          <button v-if="selected && !selected.isBuiltin && !isNew" type="button" class="secondary-action danger-action delete-rule-set" :disabled="saving" @click="deleteRuleSet">
-            刪除「{{ selected.displayName }}」規則集
-          </button>
+          >
+            <template #actions>
+              <button v-if="selected && !isNew" type="button" class="secondary-action danger-action" :disabled="saving" @click="deleteRuleSet">
+                刪除規則集
+              </button>
+            </template>
+          </CategoryEditor>
         </section>
 
         <section v-if="activeSection === 'appearance'" class="card-grid">
@@ -443,7 +445,6 @@ const currentSection = computed(() => settingsSections.find(section => section.i
 .add-rule-set { font-size: 0.76rem; }
 .rule-settings { max-width: 920px; }
 .rule-settings :deep(.type-form) { overflow: visible; padding: 0; }
-.delete-rule-set { margin-top: 24px; }
 
 .settings-content {
   flex: 1;

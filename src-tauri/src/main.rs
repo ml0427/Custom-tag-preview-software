@@ -168,6 +168,10 @@ fn main() {
             commands::compute_fingerprints,
             commands::trash_verified_duplicates,
             // File system
+            commands::intake_new_items,
+            commands::index_local_fingerprints,
+            commands::confirm_external_move,
+            commands::accept_external_modification,
             commands::quick_import_item,
             commands::record_item_open,
             commands::open_file,

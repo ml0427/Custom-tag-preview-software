@@ -201,35 +201,113 @@ pub async fn update_item_type(
 
 #[tauri::command]
 pub async fn delete_item_type(id: i64, pool: State<'_, SqlitePool>) -> Result<(), String> {
-    let row = sqlx::query("SELECT name, is_builtin FROM item_types WHERE id = ?")
+    delete_rule_set(&pool, id).await
+}
+
+async fn delete_rule_set(pool: &SqlitePool, id: i64) -> Result<(), String> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(|e| e.to_string())?;
+    let type_name: String = sqlx::query_scalar("SELECT name FROM item_types WHERE id = ?")
         .bind(id)
-        .fetch_optional(&*pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| "找不到指定類型".to_string())?;
-
-    let is_builtin_int: i64 = row.get("is_builtin");
-    if is_builtin_int != 0 {
-        return Err("內建類型不可刪除".to_string());
-    }
-
-    let type_name: String = row.get("name");
+        .ok_or_else(|| "找不到指定規則集".to_string())?;
 
     sqlx::query("DELETE FROM folder_rule_presets WHERE preset_type_id = ?")
         .bind(id)
-        .execute(&*pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
 
-    db::reset_items_category_to_default(&*pool, &type_name)
+    db::reset_items_category_to_default(&mut *tx, &type_name)
         .await
         .map_err(|e| e.to_string())?;
 
     sqlx::query("DELETE FROM item_types WHERE id = ?")
         .bind(id)
-        .execute(&*pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
 
-    Ok(())
+    tx.commit().await.map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod deletion_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn deleting_builtins_preserves_tags_and_survives_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = db::init_db(dir.path()).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO items(id, path, name, category) VALUES (1, 'test', 'test', 'comic');
+             INSERT INTO tags(id, name) VALUES (1, 'keep');
+             INSERT INTO item_tags(item_id, tag_id) VALUES (1, 1);
+             INSERT INTO folder_rule_presets(folder_item_id, preset_type_id)
+               SELECT 1, id FROM item_types WHERE name = 'comic';
+             INSERT INTO category_tag_rules(category_name, pattern) VALUES ('comic', 'test');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        for name in ["comic", "default"] {
+            let id = sqlx::query_scalar("SELECT id FROM item_types WHERE name = ?")
+                .bind(name)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            delete_rule_set(&pool, id).await.unwrap();
+        }
+        pool.close().await;
+        let pool = db::init_db(dir.path()).await.unwrap();
+        for table in ["item_types", "folder_rule_presets", "category_tag_rules", "type_extensions"] {
+            let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+        let kept: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM items i JOIN item_tags it ON it.item_id = i.id
+             JOIN tags t ON t.id = it.tag_id WHERE i.category = 'default' AND t.name = 'keep'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(kept, 1);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn failed_delete_rolls_back_preset_and_category() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = db::init_db(dir.path()).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO items(id, path, name, category) VALUES (1, 'test', 'test', 'comic');
+             INSERT INTO folder_rule_presets(folder_item_id, preset_type_id)
+               SELECT 1, id FROM item_types WHERE name = 'comic';
+             CREATE TRIGGER reject_delete BEFORE DELETE ON item_types
+               BEGIN SELECT RAISE(ABORT, 'reject'); END;",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let id = sqlx::query_scalar("SELECT id FROM item_types WHERE name = 'comic'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(delete_rule_set(&pool, id).await.unwrap_err().contains("reject"));
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM folder_rule_presets p JOIN items i ON i.id = p.folder_item_id
+             WHERE i.category = 'comic' AND p.preset_type_id = ?",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1);
+        pool.close().await;
+    }
 }

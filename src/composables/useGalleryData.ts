@@ -2,7 +2,8 @@ import { ref, computed } from 'vue';
 import { api, type DirectoryPage, type Item, type FileItem } from '../api';
 import type { TagFilter } from '../utils/galleryFilters';
 import { pathKey } from '../utils/pathKey';
-import { computeExternalChanges, finishDirectoryItems, type ExternalChange } from './useExternalChanges';
+import { reconcileDirectory } from './reconcileDirectory';
+import { finishDirectoryItems, type ExternalChange } from './useExternalChanges';
 
 export type { ExternalChange, ExternalChangeKind } from './useExternalChanges';
 
@@ -159,7 +160,10 @@ export function useGalleryData(
         // Publish once, instead of invalidating the grid and tag map on each page.
         itemsData.value = all;
       }
-      externalChanges.value = computeExternalChanges(path, fileItems.value, itemsData.value);
+      const result = await reconcileDirectory(path, fileItems.value, itemsData.value, () => isCurrent(context));
+      if (!isCurrent(context)) return;
+      itemsData.value = result.items;
+      externalChanges.value = result.changes;
       externalChangesReady.value = true;
     } catch (error) {
       if (!isCurrent(context)) return;

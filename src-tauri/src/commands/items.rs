@@ -244,7 +244,8 @@ async fn change_items_tag(
 ) -> Result<u64, sqlx::Error> {
     ids.sort_unstable();
     ids.dedup();
-    let mut tx = pool.begin().await?;
+    // Serialize with background fingerprint writes before validating the selection.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let mut changed = 0;
     sqlx::query("SELECT id FROM tags WHERE id = ?")
         .bind(tag_id).fetch_one(&mut *tx).await?;
@@ -256,6 +257,7 @@ async fn change_items_tag(
         for id in chunk { values.push_bind(*id); }
         check.push(")");
         if check.build_query_scalar::<i64>().fetch_one(&mut *tx).await? != chunk.len() as i64 {
+            tx.rollback().await?;
             return Err(sqlx::Error::RowNotFound);
         }
 
