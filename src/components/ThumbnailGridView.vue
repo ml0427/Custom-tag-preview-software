@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch, onBeforeUnmount, onMounted, onUnmounted, nextTick } from 'vue';
-import { type Item, type FileItem } from '../api';
+import { type Item, type FileItem, type Tag } from '../api';
 import { useItemTypes } from '../composables/useItemTypes';
 import { useToast } from '../composables/useToast';
 import { useContextMenu } from '../composables/useContextMenu';
@@ -32,6 +32,7 @@ const emit = defineEmits<{
   (e: 'randomOpen'): void;
   (e: 'read', item: FileItem): void;
   (e: 'showDetails', item: FileItem): void;
+  (e: 'tagClick', tag: Tag): void;
   (e: 'detail', item: FileItem): void;
   (e: 'rename', item: FileItem, newName: string): void;
   (e: 'delete', item: FileItem): void;
@@ -480,6 +481,7 @@ const startRenameCtx = () => {
           @click="emit('click', item, $event)"
           @dblclick="emit('dblclick', item)"
           @showDetails="emit('showDetails', item)"
+          @tagClick="emit('tagClick', $event)"
           @contextmenu="showContextMenu($event, item)"
           @rename="emit('rename', item, $event)"
           @imgError="handleImgError(item)"

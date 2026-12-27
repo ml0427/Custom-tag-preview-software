@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, nextTick } from 'vue';
-import { type Item, type FileItem } from '../api';
+import { type Item, type FileItem, type Tag } from '../api';
 import type { Density } from '../composables/useGalleryViewState';
 import { formatSize } from '../utils/format';
 import AppIcon from './AppIcon.vue';
@@ -25,6 +25,7 @@ const emit = defineEmits<{
   (e: 'click', event: MouseEvent): void;
   (e: 'dblclick'): void;
   (e: 'showDetails'): void;
+  (e: 'tagClick', tag: Tag): void;
   (e: 'contextmenu', event: MouseEvent): void;
   (e: 'rename', newName: string): void;
   (e: 'imgError'): void;
@@ -121,7 +122,15 @@ const tags = computed(() => props.dbItem?.tags ?? []);
         <span class="thumb-open-count">使用 {{ openCount ?? 0 }} 次</span>
       </div>
       <div class="thumb-tags" v-if="tags.length > 0">
-        <span v-for="tag in tags.slice(0, 2)" :key="tag.id" :title="tag.name" class="mini-tag">{{ tag.name }}</span>
+        <button
+          v-for="tag in tags.slice(0, 2)"
+          :key="tag.id"
+          type="button"
+          :title="tag.name"
+          class="mini-tag"
+          @click.stop="emit('tagClick', tag)"
+          @dblclick.stop
+        >{{ tag.name }}</button>
         <span v-if="tags.length > 2" class="tag-more">+{{ tags.length - 2 }}</span>
       </div>
       <span v-if="density === 'standard' && showOpenCount && openCount && openCount > 0" class="frequent-count">使用 {{ openCount }} 次</span>
@@ -336,6 +345,17 @@ const tags = computed(() => props.dbItem?.tags ?? []);
   background: var(--accent-bg-subtle);
   border: 0;
   color: var(--accent);
+  cursor: pointer;
+  transition: background var(--transition-base);
+}
+
+.mini-tag:hover {
+  background: var(--accent-bg-strong);
+}
+
+.mini-tag:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .tag-more { font-size: max(11px, 0.72rem); color: var(--text-tertiary); flex-shrink: 0; }

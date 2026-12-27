@@ -722,6 +722,7 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
           @randomOpen="openRandomItem"
           @read="handleReadFileItem"
           @showDetails="openDetails"
+          @tagClick="emit('jumpToTag', $event.id)"
           @detail="handleContextDetail"
           @editRules="handleEditRules"
           @rulesApplied="emit('itemUpdated'); emit('tagsChanged')"
