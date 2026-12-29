@@ -56,7 +56,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
-          releaseName: Custom Tag Preview ${{ github.ref_name }}
+          releaseName: 覽得找 (Custom Tag Preview) ${{ github.ref_name }}
           releaseBody: '首次使用請下載 setup.exe 安裝；之後可在程式內自動更新。'
           releaseDraft: true
           prerelease: false

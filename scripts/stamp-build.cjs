@@ -14,7 +14,7 @@ const indexPath = path.join(root, 'index.html');
 // Tauri 的套件版本是更新與顯示版本的唯一來源。
 const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, 'utf8'));
 const currentTitle = tauriConf.app.windows[0].title;
-const prefix = `Custom Tag Preview v${tauriConf.version}`;
+const prefix = `覽得找 (Custom Tag Preview) v${tauriConf.version}`;
 const force = process.argv.includes('--force') || process.env.FORCE_BUILD_STAMP === '1';
 
 const newTitle = !force && currentTitle.startsWith(`${prefix} · `)

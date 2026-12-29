@@ -1,5 +1,5 @@
 <template>
-  <img class="ctp-logo" src="/favicon.svg" alt="CTP" width="32" height="32" />
+  <img class="ctp-logo" src="/favicon.svg" alt="覽得找" width="32" height="32" />
 </template>
 
 <style scoped>

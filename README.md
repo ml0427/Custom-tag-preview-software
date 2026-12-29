@@ -1,4 +1,4 @@
-# Custom Tag Preview Software
+# 覽得找 (Custom Tag Preview)
 
 本地桌面應用程式，以**標籤系統**取代傳統資料夾分類，管理大量檔案（壓縮包、圖片、影片等），並提供即時縮圖預覽與批次操作。基於 **Tauri v2 (Rust) + Vue 3** 建構，無需伺服器，所有資料完全本地儲存。
 

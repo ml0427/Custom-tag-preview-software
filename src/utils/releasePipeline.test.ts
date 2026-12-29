@@ -24,7 +24,7 @@ describe('release pipeline guards', () => {
   it('synchronizes three-part versions and retains the stamp on repeated builds', () => {
     expect(run('release-version.cjs', ['0.147.1']).status).toBe(0)
     expect(run('release-version.cjs', ['--check']).status).toBe(0)
-    expect(read('index.html')).toContain('Custom Tag Preview v0.147.1 · ')
+    expect(read('index.html')).toContain('覽得找 (Custom Tag Preview) v0.147.1 · ')
     const before = read('src-tauri/tauri.conf.json')
     expect(run('stamp-build.cjs', []).status).toBe(0)
     expect(read('src-tauri/tauri.conf.json')).toBe(before)
