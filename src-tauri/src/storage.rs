@@ -132,7 +132,7 @@ pub fn file_name(p: &Path) -> Result<String> {
     ensure!(valid_name(name), "不支援的檔名 {name}");
     Ok(name.to_owned())
 }
-fn plain(path: &Path, dir: bool) -> Result<bool> {
+pub(crate) fn plain(path: &Path, dir: bool) -> Result<bool> {
     let m = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -189,7 +189,7 @@ pub fn ensure_ctp(dir: &Path) -> Result<PathBuf> {
             ensure!(
                 matches!(name.to_str(), Some("metadata.json" | "thumbnails"))
                     || name.to_string_lossy().starts_with(".ctp-tmp-"),
-                "已有非覽得找的 .ctp 目錄 {}",
+                "已有其他程式建立的 .ctp 目錄 {}",
                 c.display()
             );
         }

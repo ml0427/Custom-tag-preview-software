@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
+import { computed, ref, onMounted, onUnmounted, watch, watchEffect } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
 import { api, type Item, type IndexStatus, type IndexProgress, type Tag } from './api'
 import { fileAction, isFileDrag, dropFiles, setSelectionProvider } from './composables/useFileOperations'
 import { onChange, openSettings } from './platform'
@@ -17,6 +18,7 @@ import { useItemTypes } from './composables/useItemTypes'
 import ExternalChangesDialog from './components/ExternalChangesDialog.vue'
 import RuleManager from './components/RuleManager.vue'
 import RebuildDialog from './components/RebuildDialog.vue'
+import LegacyCleanupDialog, { type LegacyCleanupStatus } from './components/LegacyCleanupDialog.vue'
 import ScanWizardModal from './components/ScanWizardModal.vue'
 import FolderDetailModal from './components/FolderDetailModal.vue'
 import ToastContainer from './components/ToastContainer.vue'
@@ -29,7 +31,7 @@ let updateCheckTimer: ReturnType<typeof setTimeout> | null = null
 
 const { tabs, current, active, start, spawn, move, close, add } = useWindows()
 const allTags = ref<Tag[]>([])
-const { show: showToast } = useToast()
+const { show: showToast, confirmState } = useToast()
 const pages = new Map<string, InstanceType<typeof ExplorerPane>>()
 const focused = () => active.value && pages.get(active.value.id)
 setSelectionProvider(() => active.value ? active.value[active.value.mode].current.selected : [])
@@ -116,6 +118,7 @@ const onKey = (e: KeyboardEvent) => {
 }
 const mouseHistory = (e: MouseEvent) => {
   if (![3,4].includes(e.button)) return
+  if (cleanupOpen.value) return e.preventDefault()
   e.preventDefault()
   if (e.type === 'mouseup') focused()?.go(e.button === 3 ? 'back' : 'forward')
 }
@@ -244,6 +247,40 @@ const handleCancelScan = async () => {
   }
 }
 
+// Check for legacy files in parallel with the regular startup work. Only show
+// one startup prompt at a time, and never unmount a decision while it is pending.
+const startupReady = ref(false)
+const cleanupOffer = ref<LegacyCleanupStatus | string | null>(null)
+const cleanupOpen = ref(false)
+const updateDue = ref(false)
+const checkingUpdate = ref(false)
+
+async function checkLegacyCleanup() {
+  try {
+    cleanupOffer.value = await invoke<LegacyCleanupStatus | null>('legacy_cleanup_status')
+  } catch (error) {
+    cleanupOffer.value = String(error)
+  }
+}
+
+function closeLegacyCleanup() {
+  cleanupOffer.value = null
+  cleanupOpen.value = false
+}
+
+watchEffect(() => {
+  if (!startupReady.value || cleanupOpen.value || showRebuild.value || scanProgress.value ||
+      checkingUpdate.value || appUpdater.dialogVisible.value || confirmState.visible ||
+      changesPath.value || editFolder.value || rulesPath.value || ruleEditor.value) return
+  if (cleanupOffer.value !== null) {
+    cleanupOpen.value = true
+  } else if (updateDue.value) {
+    updateDue.value = false
+    checkingUpdate.value = true
+    void appUpdater.checkForUpdates(false).finally(() => { checkingUpdate.value = false })
+  }
+})
+
 onMounted(async () => {
   void loadGlobalTags()
   void loadItemTypes()
@@ -253,7 +290,8 @@ onMounted(async () => {
   try {
     if (await start()) {
       void appUpdater.initialize()
-      updateCheckTimer = setTimeout(() => { void appUpdater.checkForUpdates(false) }, 5000)
+      void checkLegacyCleanup()
+      updateCheckTimer = setTimeout(() => { updateDue.value = true }, 5000)
     }
     stopRules = await listen('rules-changed', reloadRules)
     stopChanges = await onChange(paths => { handleGalleryItemUpdated(paths); void handleTagsChanged() })
@@ -271,6 +309,7 @@ onMounted(async () => {
   }
   await ready
   if (indexStatus.value === 'damaged' && !scanProgress.value) showRebuild.value = true
+  startupReady.value = true
 })
 
 onUnmounted(() => {
@@ -319,13 +358,14 @@ onUnmounted(() => {
     <TransferDialog />
     <ToastContainer />
     <AppUpdateDialog />
+    <LegacyCleanupDialog v-if="cleanupOpen && cleanupOffer !== null" :status="cleanupOffer" @close="closeLegacyCleanup" />
 
     <ExternalChangesDialog v-if="changesPath" :sourcePath="changesPath"
       @close="changesPath = null; refreshViews()" />
     <FolderDetailModal v-if="editFolder" :item="editFolder" :allTags="allTags"
       @close="editFolder = null" @updated="refreshViews" @deleted="editFolder = null; refreshViews()" />
     <ScanWizardModal v-if="rulesPath" :path="rulesPath" @applied="refreshViews" @close="rulesPath = null" />
-    <RebuildDialog v-if="showRebuild" :status="indexStatus" :drives="drives" :folder="rebuildFolder"
+    <RebuildDialog v-if="showRebuild && !cleanupOpen" :status="indexStatus" :drives="drives" :folder="rebuildFolder"
       @start="runRebuild" @close="showRebuild = false" />
     <section v-if="scanErrors.length" class="scan-issues workbench-card" aria-live="polite">
       <button @click="scanErrors = []">關閉</button>

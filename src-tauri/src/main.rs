@@ -3,6 +3,7 @@
 
 mod commands;
 mod debug_log;
+mod legacy_cleanup;
 mod models;
 mod platform;
 mod policy;
@@ -76,6 +77,10 @@ fn main() {
                 .expect("failed to get app data dir");
 
             let store = storage::Store::open(app_data_dir.clone())?;
+            app.manage(legacy_cleanup::Cleanup::new(
+                app_data_dir.clone(),
+                app_handle.path().app_local_data_dir()?,
+            ));
             let (sender, receiver) = std::sync::mpsc::channel();
             store.lock()?.fingerprint_queue = Some(sender);
             if let Err(e) = store.recover_moves(Some(app.handle())) {
@@ -115,6 +120,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            legacy_cleanup::legacy_cleanup_status,
+            legacy_cleanup::legacy_cleanup_decide,
             policy::folder_mode,
             policy::list_folder_modes,
             policy::set_folder_mode,

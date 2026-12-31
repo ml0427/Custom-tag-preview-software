@@ -19,7 +19,7 @@ if (version === '--check') {
   if (!/^\d+\.\d+\.\d+$/.test(expected) || versions.some(value => value !== expected)) {
     throw new Error(`版本不一致，請執行 npm run version:set -- <版本>。Tauri=${expected}，其他=${versions.join(', ')}`);
   }
-  const titlePrefix = `覽得找 (Custom Tag Preview) v${expected} · `;
+  const titlePrefix = `${config.productName} v${expected} · `;
   if (!config.app.windows[0].title.startsWith(titlePrefix) || !read('index.html').includes(`<title>${titlePrefix}`)) {
     throw new Error('視窗標題版本不一致，請執行 npm run stamp-build');
   }

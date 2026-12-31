@@ -95,7 +95,7 @@ describe('右鍵資料夾管理', () => {
     const native = call.mock.calls.find(([name]) => name === 'native_menu');
     const args = native?.[1] as { items: Entry[]; custom: boolean };
     expect(args.custom).toBe(false);
-    expect(args.items[0].label).toBe('覽得找');
+    expect(args.items[0].label).toBe('檔案支配者');
     return args.items[0].children!;
   }
   const path = 'D:\\書籍';

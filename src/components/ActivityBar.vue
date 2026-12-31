@@ -21,7 +21,7 @@ const mainItems: Array<{
 
 <template>
   <nav class="activity-bar primary-rail" aria-label="主要導覽">
-    <div class="brand-mark" aria-label="覽得找 (Custom Tag Preview)">
+    <div class="brand-mark" aria-label="檔案支配者">
       <CtpLogo />
     </div>
 

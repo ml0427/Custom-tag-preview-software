@@ -17,7 +17,7 @@ function onKey(event: KeyboardEvent) {
   }
 }
 onMounted(() => {
-  document.title = '設定 · 覽得找'
+  document.title = '設定 · 檔案支配者'
   window.addEventListener('keydown', onKey)
   void updater.initialize()
 })

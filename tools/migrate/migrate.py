@@ -418,7 +418,7 @@ class Plan:
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="覽得找舊版資料移轉工具（預設僅預覽）")
+    parser = argparse.ArgumentParser(description="檔案支配者舊版資料移轉工具（預設僅預覽）")
     parser.add_argument("--db", type=Path, help="舊版 comic.db 或其一致性副本")
     parser.add_argument("--local-dir", type=Path, help="本機資料輸出位置，預設為來源庫所在目錄")
     parser.add_argument("--root", type=Path, action="append", help="限制要移轉的目錄，可多次指定")

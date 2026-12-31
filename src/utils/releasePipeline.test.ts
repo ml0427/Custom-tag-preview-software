@@ -24,7 +24,7 @@ describe('release pipeline guards', () => {
   it('synchronizes three-part versions and retains the stamp on repeated builds', () => {
     expect(run('release-version.cjs', ['0.147.1']).status).toBe(0)
     expect(run('release-version.cjs', ['--check']).status).toBe(0)
-    expect(read('index.html')).toContain('覽得找 (Custom Tag Preview) v0.147.1 · ')
+    expect(read('index.html')).toContain('檔案支配者 v0.147.1 · ')
     const before = read('src-tauri/tauri.conf.json')
     expect(run('stamp-build.cjs', []).status).toBe(0)
     expect(read('src-tauri/tauri.conf.json')).toBe(before)
@@ -54,7 +54,7 @@ describe('release pipeline guards', () => {
   it('only accepts a manifest for the signed Windows installer of this version', () => {
     const version = JSON.parse(read('src-tauri/tauri.conf.json')).version as string
     const platform = { signature: 'signed-content',
-      url: `https://github.com/ml0427/Custom-tag-preview-software/releases/download/v${version}/comic-manager_${version}_x64-setup.exe` }
+      url: `https://github.com/ml0427/Custom-tag-preview-software/releases/download/v${version}/FileOverlord_${version}_x64-setup.exe` }
     const manifest = { version, platforms: { 'windows-x86_64': platform } }
     const validate = (value: unknown) => {
       writeFileSync(join(fixture, 'latest.json'), JSON.stringify(value))

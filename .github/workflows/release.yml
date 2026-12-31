@@ -56,9 +56,13 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
-          releaseName: 覽得找 (Custom Tag Preview) ${{ github.ref_name }}
+          releaseName: 檔案支配者 ${{ github.ref_name }}
           releaseBody: |
-            **從舊版 SQLite 升級前請先備份。** 新版不會自動讀取或移轉舊版的 `comic.db`。若有舊標籤，請先關閉程式、備份舊庫與設定，依照[移轉工具說明](https://github.com/ml0427/Custom-tag-preview-software/tree/${{ github.ref_name }}/tools/migrate)預覽並核對目標。即使使用舊庫副本，確認移轉後仍會寫入原始資料夾。已使用 `.ctp` 的使用者無須再次移轉。
+            「覽得找」已更名為「檔案支配者」，並換上斜角王冠圖示。使用 .ctp 的使用者可直接升級，原有資料與設定會保留。
+
+            啟動時若偵測到舊資料，會詢問一次是否備份並清除舊資料庫、縮圖和程式圖示。若還沒移轉或不確定舊標籤是否完整，請選「保留舊資料」。清理不會移轉標籤。選擇清理後會先建立 ZIP 並逐檔核對，保留目前的 .ctp 和設定。
+
+            **從舊版 SQLite 升級前請先備份。** 新版不會自動匯入舊版的 `comic.db`。若有舊標籤，請先關閉程式、備份舊庫與設定，依照[移轉工具說明](https://github.com/ml0427/Custom-tag-preview-software/tree/${{ github.ref_name }}/tools/migrate)預覽並核對目標。即使使用舊庫副本，確認移轉後仍會寫入原始資料夾。已使用 `.ctp` 的使用者無須再次移轉。
 
             首次安裝請下載 Windows x64 的 `setup.exe`。資料夾預設為純瀏覽，請在「資料夾管理」選擇「僅儲存標籤」或「完整管理」來啟用寫入。備份時請一併保留隱藏的 `.ctp` 資料夾。
 
@@ -66,6 +70,7 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: --bundles nsis -- --locked
+          assetNamePattern: 'FileOverlord_[version]_[arch]-setup[ext]'
           updaterJsonPreferNsis: true
       - name: Validate update manifest before publishing
         env:
@@ -76,6 +81,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/validate-update-manifest.cjs release-check/latest.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $manifest = Get-Content release-check/latest.json -Raw | ConvertFrom-Json
+          $installer = [IO.Path]::GetFileName($manifest.platforms.'windows-x86_64'.url)
+          $assets = gh release view $env:RELEASE_TAG --json assets --jq '.assets[].name'
+          if ($LASTEXITCODE -ne 0 -or $installer -notlike 'FileOverlord_*-setup.exe' -or
+              $assets -cnotcontains $installer -or $assets -cnotcontains "$installer.sig") {
+            throw 'Installer or signature missing from the draft release'
+          }
       - name: Publish complete release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

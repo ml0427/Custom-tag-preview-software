@@ -197,7 +197,7 @@ export async function contextMenu(paths: string[], dir: string | null, isDir = f
 
   let action: string;
   try {
-    action = await invoke<string>('native_menu', { paths, dir, items: [{label:'覽得找',children}], custom:false });
+    action = await invoke<string>('native_menu', { paths, dir, items: [{label:'檔案支配者',children}], custom:false });
   } catch (e) {
     reportError(e);
     // The legacy menu exposes all write actions and cannot represent read-only locations.

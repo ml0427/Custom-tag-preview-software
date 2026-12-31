@@ -101,7 +101,7 @@ fn settings_config(base: &WindowConfig) -> WindowConfig {
     let mut cfg = base.clone();
     cfg.label = SETTINGS.into();
     cfg.create = true;
-    cfg.title = "設定 · 覽得找".into();
+    cfg.title = "設定 · 檔案支配者".into();
     cfg.width = 1040.;
     cfg.height = 740.;
     cfg.min_width = Some(740.);

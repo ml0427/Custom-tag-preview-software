@@ -124,7 +124,7 @@ async function logAction(action: 'open' | 'clear') {
           <SettingsIcon name="home" />
           <div class="copy">
             <label for="startup" class="name">啟動時開啟</label>
-            <span class="sub">選擇開啟覽得找時要顯示的內容</span>
+            <span class="sub">選擇開啟檔案支配者時要顯示的內容</span>
           </div>
           <div class="select">
             <select id="startup" :value="startup" :disabled="choosing" @change="changeStartup">
@@ -160,7 +160,7 @@ async function logAction(action: 'open' | 'clear') {
         <div class="row wide">
           <SettingsIcon name="update" />
           <div class="copy">
-            <span class="name">覽得找</span>
+            <span class="name">檔案支配者</span>
             <div role="status" aria-live="polite">
               <span v-if="currentVersion" class="sub">目前版本 {{ currentVersion }}</span>
               <span v-if="status !== 'idle'" class="sub">{{ statusText }}</span>
