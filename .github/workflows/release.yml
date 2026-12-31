@@ -58,9 +58,11 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: 檔案支配者 ${{ github.ref_name }}
           releaseBody: |
-            桌面與開始選單的捷徑會顯示「檔案支配者 FileOverlord ${{ github.ref_name }}」。更新時會一併更名，保留原有資料與設定。
+            桌面與開始選單的捷徑會顯示「檔案支配者 FileOverlord ${{ github.ref_name }}」。安裝器改用獨立的王冠圖示，並在捷徑更名後通知 Windows 更新顯示。
 
-            一次性舊資料清理改為確認後移至 Windows 資源回收筒，不再另外建立 ZIP。清空前可在資源回收筒還原。先前已選擇保留或清理的使用者不會再收到提示。清理不會移轉標籤，若還沒移轉或不確定舊標籤是否完整，請選「保留舊資料」。
+            舊資料清理提示的第一頁按 Esc、右上角 × 或「本次略過」，下次啟動仍會詢問。確認清理時按 Esc 可返回第一頁。選擇「保留舊資料」後就不再提醒，舊版已記住的選擇仍會保留。
+
+            清理不會移轉標籤。若不確定舊標籤是否完整，請先選「本次略過」。確認清理後，舊檔會移至 Windows 資源回收筒，不另建 ZIP。清空前可在資源回收筒還原。
 
             **從舊版 SQLite 升級前請先備份。** 新版不會自動匯入舊版的 `comic.db`。若有舊標籤，請先關閉程式、備份舊庫與設定，依照[移轉工具說明](https://github.com/ml0427/Custom-tag-preview-software/tree/${{ github.ref_name }}/tools/migrate)預覽並核對目標。即使使用舊庫副本，確認移轉後仍會寫入原始資料夾。已使用 `.ctp` 的使用者無須再次移轉。
 

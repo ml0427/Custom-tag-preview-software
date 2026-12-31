@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "檔案支配者",
-  "version": "1.0.11",
+  "version": "1.0.12",
   "identifier": "com.comic.manager.software",
   "build": {
     "frontendDist": "../dist",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "檔案支配者 v1.0.11 · 2026-12-31 15:25",
+        "title": "檔案支配者 v1.0.12 · 2026-12-31 15:58",
         "width": 1160,
         "height": 780,
         "resizable": true,

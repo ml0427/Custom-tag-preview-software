@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { formatSize } from '../utils/format'
+import AppIcon from './AppIcon.vue'
 
 export interface LegacyCleanupStatus {
   database: number
@@ -84,17 +85,22 @@ async function decide(cleanup: boolean) {
   }
 }
 
+function dismiss() {
+  if (!busy.value) emit('close')
+}
+
 function cancel() {
   if (busy.value) return
   if (step.value === 'confirm') void changeStep('choose')
-  else if (step.value === 'done' || !info.value) emit('close')
-  else void decide(false)
+  else dismiss()
 }
 </script>
 
 <template>
   <dialog ref="dialog" aria-modal="true" aria-labelledby="legacy-title" aria-describedby="legacy-summary"
     @cancel.prevent="cancel" @keydown.stop>
+    <button v-if="step !== 'done'" type="button" class="close-btn" title="本次略過" aria-label="關閉，本次略過"
+      :disabled="!!busy" @click="dismiss"><AppIcon name="x" :size="18" /></button>
     <template v-if="step === 'done'">
       <h2 id="legacy-title">舊資料已移至資源回收筒</h2>
       <p id="legacy-summary">如果需要這些檔案，可以在清空前到 Windows 資源回收筒還原。</p>
@@ -116,11 +122,11 @@ function cancel() {
       <div v-if="step === 'choose' && needsConfirmation" class="warning">
         <strong>{{ info.migrationDetected ? '請確認舊標籤是否已全部移轉' : '未偵測到標籤移轉紀錄' }}</strong>
         <p v-if="info.migrationDetected">有部分移轉跡象，仍無法確認所有標籤都已移轉。</p>
-        <p>如果尚未移轉，或不確定舊標籤是否已經存入 .ctp，請選「保留舊資料」。</p>
+        <p>如果尚未移轉，或不確定舊標籤是否已經存入 .ctp，請選「本次略過」。</p>
         <label><input v-model="confirmed" type="checkbox" :disabled="!!busy" />我確認需要的舊標籤都已移轉，或已不需要舊標籤。</label>
       </div>
       <p v-if="step === 'confirm'">清空資源回收筒後，就無法從中還原這些檔案。按 Esc 可返回上一步。</p>
-      <p v-else>選擇「保留舊資料」或按 Esc，之後不再詢問。</p>
+      <p v-else>按 Esc 或關閉視窗，下次啟動時會再詢問。選擇「保留舊資料」後就不再詢問。</p>
       <p v-if="busy" role="status">{{ busy === 'clean' ? '正在移至資源回收筒，請勿關閉程式…' : '正在儲存選擇…' }}</p>
       <p v-if="error" role="alert">{{ error }}</p>
       <footer v-if="step === 'confirm'">
@@ -128,8 +134,8 @@ function cancel() {
         <button ref="safeButton" type="button" class="primary" :disabled="!!busy" @click="cancel">返回</button>
       </footer>
       <footer v-else>
-        <button v-if="error" type="button" @click="emit('close')">本次略過</button>
-        <button ref="safeButton" type="button" class="primary" autofocus :disabled="!!busy" @click="decide(false)">保留舊資料</button>
+        <button ref="safeButton" type="button" class="primary" autofocus :disabled="!!busy" @click="dismiss">本次略過</button>
+        <button type="button" :disabled="!!busy" @click="decide(false)">保留舊資料</button>
         <button type="button" :disabled="!!busy || !canClean" @click="changeStep('confirm')">清除舊資料</button>
       </footer>
     </template>
@@ -162,6 +168,7 @@ dialog {
   line-height: 1.55;
 }
 dialog::backdrop { background: var(--bg-scrim); }
+.close-btn { float: right; display: grid; place-items: center; padding: 5px; margin-left: 8px; background: transparent; border-color: transparent; }
 h2 { font-size: 1.1rem; }
 p { margin-top: 9px; color: var(--content-secondary); }
 dl, .warning { margin-top: 14px; padding: 10px 14px; background: var(--surface-panel); border-radius: var(--radius-md); }

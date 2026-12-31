@@ -630,6 +630,8 @@ Section Install
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
+  ; A separate icon path avoids Explorer reusing the pre-rebrand app.exe cache.
+  File "/oname=FileOverlord.ico" "${INSTALLERICON}"
 
   ; Copy resources
   {{#each resources_dirs}}
@@ -683,7 +685,7 @@ Section Install
 
   ; Registry information for add/remove programs
   WriteRegStr SHCTX "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
-  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayIcon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
+  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayIcon" "$\"$INSTDIR\FileOverlord.ico$\""
   WriteRegStr SHCTX "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr SHCTX "${UNINSTKEY}" "Publisher" "${MANUFACTURER}"
   WriteRegStr SHCTX "${UNINSTKEY}" "InstallLocation" "$\"$INSTDIR$\""
@@ -778,6 +780,7 @@ Section Uninstall
   ; Delete the app directory and its content from disk
   ; Copy main executable
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
+  Delete "$INSTDIR\FileOverlord.ico"
 
   ; Delete resources
   {{#each resources}}
@@ -890,12 +893,12 @@ Function CreateOrUpdateStartMenuShortcut
     IfFileExists "$SMPROGRAMS\$AppStartMenuFolder\${SHORTCUTNAME}" 0 +2
       Return
     CreateDirectory "$SMPROGRAMS\$AppStartMenuFolder"
-    CreateShortcut "$SMPROGRAMS\$AppStartMenuFolder\${SHORTCUTNAME}" "$INSTDIR\${MAINBINARYNAME}.exe"
+    CreateShortcut "$SMPROGRAMS\$AppStartMenuFolder\${SHORTCUTNAME}" "$INSTDIR\${MAINBINARYNAME}.exe" "" "$INSTDIR\FileOverlord.ico"
     !insertmacro SetLnkAppUserModelId "$SMPROGRAMS\$AppStartMenuFolder\${SHORTCUTNAME}"
   !else
     IfFileExists "$SMPROGRAMS\${SHORTCUTNAME}" 0 +2
       Return
-    CreateShortcut "$SMPROGRAMS\${SHORTCUTNAME}" "$INSTDIR\${MAINBINARYNAME}.exe"
+    CreateShortcut "$SMPROGRAMS\${SHORTCUTNAME}" "$INSTDIR\${MAINBINARYNAME}.exe" "" "$INSTDIR\FileOverlord.ico"
     !insertmacro SetLnkAppUserModelId "$SMPROGRAMS\${SHORTCUTNAME}"
   !endif
 FunctionEnd
@@ -912,6 +915,6 @@ Function CreateOrUpdateDesktopShortcut
 
   IfFileExists "$DESKTOP\${SHORTCUTNAME}" 0 +2
     Return
-  CreateShortcut "$DESKTOP\${SHORTCUTNAME}" "$INSTDIR\${MAINBINARYNAME}.exe"
+  CreateShortcut "$DESKTOP\${SHORTCUTNAME}" "$INSTDIR\${MAINBINARYNAME}.exe" "" "$INSTDIR\FileOverlord.ico"
   !insertmacro SetLnkAppUserModelId "$DESKTOP\${SHORTCUTNAME}"
 FunctionEnd

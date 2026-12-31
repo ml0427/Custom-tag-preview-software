@@ -34,9 +34,9 @@
 Function MigrateAppLink
   Pop $9
   ${If} ${FileExists} "$9\${SHORTCUTNAME}"
-    ; Never overwrite a conflicting shortcut or replace an existing current link.
+    ; Refresh our own icon on repair, leaving unrelated links untouched.
     !insertmacro CheckAppLink "$9\${SHORTCUTNAME}"
-    ${If} $8 != 1
+    ${If} $4 != 1
       ClearErrors
       Return
     ${EndIf}
@@ -57,6 +57,10 @@ Function MigrateAppLink
       ClearErrors
       Return
     ${EndIf}
+    ; Tell Explorer both names before saving the new icon. OneDrive desktops
+    ; can otherwise retain a second, nonfunctional entry for the old path.
+    ; SHCNE_RENAMEITEM, SHCNF_PATHW | SHCNF_FLUSH
+    System::Call 'shell32::SHChangeNotify(i 0x1, i 0x1005, w "$9\$7", w "$9\${SHORTCUTNAME}")'
   ${EndIf}
 
   ; Legacy links may use a separate .ico. Refresh only after loading the link.
@@ -69,13 +73,15 @@ Function MigrateAppLink
         ${If} $8 = 1
           ${IShellLink::SetPath} $0 '(w "$INSTDIR\${MAINBINARYNAME}.exe")'
         ${EndIf}
-        ${IShellLink::SetIconLocation} $0 '(w "$INSTDIR\${MAINBINARYNAME}.exe", 0)'
+        ${IShellLink::SetIconLocation} $0 '(w "$INSTDIR\FileOverlord.ico", 0)'
         ${IPersistFile::Save} $1 '("$9\${SHORTCUTNAME}",1)'
       ${EndIf}
       ${IUnknown::Release} $1 ""
     ${EndIf}
     ${IUnknown::Release} $0 ""
   ${EndIf}
+  ; SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSHNOWAIT
+  System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x2005, w "$9\${SHORTCUTNAME}", p 0)'
   ClearErrors
 FunctionEnd
 
