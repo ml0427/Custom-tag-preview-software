@@ -58,17 +58,22 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: 檔案支配者 ${{ github.ref_name }}
           releaseBody: |
-            桌面與開始選單的捷徑會顯示「檔案支配者 FileOverlord ${{ github.ref_name }}」。安裝器改用獨立的王冠圖示，並在捷徑更名後通知 Windows 更新顯示。
+            ## 升級前請留意
 
-            舊資料清理提示的第一頁按 Esc、右上角 × 或「本次略過」，下次啟動仍會詢問。確認清理時按 Esc 可返回第一頁。選擇「保留舊資料」後就不再提醒，舊版已記住的選擇仍會保留。
-
-            清理不會移轉標籤。若不確定舊標籤是否完整，請先選「本次略過」。確認清理後，舊檔會移至 Windows 資源回收筒，不另建 ZIP。清空前可在資源回收筒還原。
+            **已移除檔案備註功能。** 程式重新寫入資料夾的 `.ctp` 資料時，不會保留舊備註。如需保留，請先另存備註或備份隱藏的 `.ctp` 資料夾。
 
             **從舊版 SQLite 升級前請先備份。** 新版不會自動匯入舊版的 `comic.db`。若有舊標籤，請先關閉程式、備份舊庫與設定，依照[移轉工具說明](https://github.com/ml0427/Custom-tag-preview-software/tree/${{ github.ref_name }}/tools/migrate)預覽並核對目標。即使使用舊庫副本，確認移轉後仍會寫入原始資料夾。已使用 `.ctp` 的使用者無須再次移轉。
 
-            首次安裝請下載 Windows x64 的 `setup.exe`。資料夾預設為純瀏覽，請在「資料夾管理」選擇「僅儲存標籤」或「完整管理」來啟用寫入。備份時請一併保留隱藏的 `.ctp` 資料夾。
+            ## 這次更新
 
-            目錄和標籤頁預設使用「詳細資料」，保留個別檢視及子目錄設定。更多功能請見[操作說明](https://github.com/ml0427/Custom-tag-preview-software/blob/${{ github.ref_name }}/README.md)。
+            - 雙擊檔案或按 Enter 會使用 Windows 預設程式開啟。選取 ZIP、CBZ 或含圖片的資料夾後，可用工具列右側的書本圖示開啟漫畫閱讀器。
+            - 清單和縮圖都能從空白處拖曳框選。原地複製貼上會自動加上「 - 複製」及序號。只有傳輸失敗才會顯示結果視窗。
+            - 右鍵選單可在設定中自訂。反白文字後按 Ctrl+C 即可複製，無法反白的文字可按住 Alt 再點一下。
+            - 「啟用功能管理」可分別切換標籤顯示與縮圖。自動貼標依綁定的規則集執行，支援多組規則並略過重複標籤。解除綁定會保留既有標籤。
+            - 快速貼標會直接顯示貼標工具。縮圖標籤固定在檔名下方，側欄下方三個按鈕的字級也已統一。
+            - 修正移動檔案後仍顯示隱藏選取項目，以及閒置時按視窗右上角 × 無法關閉的問題。
+
+            首次安裝請下載 Windows x64 的 `FileOverlord_1.0.13_x64-setup.exe`。更多功能請見[操作說明](https://github.com/ml0427/Custom-tag-preview-software/blob/${{ github.ref_name }}/README.md)。
           releaseDraft: true
           prerelease: false
           args: --bundles nsis -- --locked
