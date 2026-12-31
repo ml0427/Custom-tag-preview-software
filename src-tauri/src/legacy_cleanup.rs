@@ -6,13 +6,15 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{self, Read},
+    io::Read,
     path::{Path, PathBuf},
     sync::Mutex,
     time::SystemTime,
 };
 use tauri::Manager;
-use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
+
+#[cfg(windows)]
+mod recycle;
 
 const MARKER: &str = "legacy-cleanup-v1.json";
 // SHA-256 of the pre-1.0 desktop icon. Never remove custom shortcut artwork.
@@ -25,10 +27,17 @@ pub struct Cleanup {
     offered: Mutex<Option<Vec<Item>>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Thumbnail,
+    Icon,
+    Database,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Item {
     path: PathBuf,
-    member: String,
+    kind: Kind,
     size: u64,
     modified: SystemTime,
 }
@@ -40,7 +49,6 @@ pub struct Summary {
     thumbnails: usize,
     icons: usize,
     bytes: u64,
-    backup_dir: PathBuf,
     migration_detected: bool,
 }
 
@@ -76,10 +84,16 @@ fn open_source(path: &Path) -> Result<File> {
         .with_context(|| format!("無法讀取 {}，請關閉舊版程式", path.display()))
 }
 
-fn digest(mut reader: impl Read) -> Result<[u8; 32]> {
-    let mut hash = Sha256::new();
-    io::copy(&mut reader, &mut hash)?;
-    Ok(hash.finalize().into())
+impl Item {
+    fn unchanged(&self) -> bool {
+        let Some(parent) = self.path.parent() else {
+            return false;
+        };
+        matches!(plain(parent, true), Ok(true))
+            && matches!(plain(&self.path, false), Ok(true))
+            && fs::symlink_metadata(&self.path)
+                .is_ok_and(|m| m.len() == self.size && m.modified().ok() == Some(self.modified))
+    }
 }
 
 impl Cleanup {
@@ -93,10 +107,10 @@ impl Cleanup {
 
     fn inventory(&self) -> Result<Vec<Item>> {
         let mut items = Vec::new();
-        let mut add = |path: PathBuf, member: String| -> Result<()> {
+        let mut add = |path: PathBuf, kind: Kind| -> Result<()> {
             if plain(&path, false)? {
                 let m = fs::symlink_metadata(&path)?;
-                if member.starts_with("Local/")
+                if kind == Kind::Icon
                     && (m.len() != 23_647
                         || format!("{:x}", Sha256::digest(fs::read(&path)?)) != LEGACY_ICON)
                 {
@@ -104,7 +118,7 @@ impl Cleanup {
                 }
                 items.push(Item {
                     path,
-                    member,
+                    kind,
                     size: m.len(),
                     modified: m.modified()?,
                 });
@@ -113,9 +127,9 @@ impl Cleanup {
         };
         ensure!(plain(&self.roaming, true)?, "找不到程式資料目錄");
         let cache = self.roaming.join("thumb_cache");
-        for (dir, prefix, matches) in [
-            (&cache, "Roaming/thumb_cache", thumbnail as fn(&str) -> bool),
-            (&self.local, "Local", old_icon),
+        for (dir, kind, matches) in [
+            (&cache, Kind::Thumbnail, thumbnail as fn(&str) -> bool),
+            (&self.local, Kind::Icon, old_icon),
         ] {
             if !plain(dir, true)? {
                 continue;
@@ -123,17 +137,13 @@ impl Cleanup {
             for entry in fs::read_dir(dir)? {
                 let entry = entry?;
                 let name = entry.file_name();
-                if let Some(name) = name.to_str().filter(|s| matches(s)) {
-                    add(entry.path(), format!("{prefix}/{name}"))?;
+                if name.to_str().is_some_and(matches) {
+                    add(entry.path(), kind)?;
                 }
             }
         }
-        add(self.roaming.join("comic.db"), "Roaming/comic.db".into())?;
-        // Delete the database last, after any locked cache/shortcut files.
-        items.sort_by(|a, b| {
-            (a.member == "Roaming/comic.db", &a.member)
-                .cmp(&(b.member == "Roaming/comic.db", &b.member))
-        });
+        add(self.roaming.join("comic.db"), Kind::Database)?;
+        items.sort_by(|a, b| (a.kind, &a.path).cmp(&(b.kind, &b.path)));
         Ok(items)
     }
 
@@ -161,14 +171,13 @@ impl Cleanup {
             thumbnails: 0,
             icons: 0,
             bytes: 0,
-            backup_dir: self.roaming.join("backups"),
             migration_detected: self.migrated(),
         };
         for item in &items {
-            match item.member.as_str() {
-                "Roaming/comic.db" => summary.database += 1,
-                name if name.starts_with("Local/") => summary.icons += 1,
-                _ => summary.thumbnails += 1,
+            match item.kind {
+                Kind::Database => summary.database += 1,
+                Kind::Icon => summary.icons += 1,
+                Kind::Thumbnail => summary.thumbnails += 1,
             }
             summary.bytes += item.size;
         }
@@ -191,116 +200,82 @@ impl Cleanup {
         for suffix in ["-wal", "-shm", "-journal"] {
             ensure!(
                 !plain(&self.roaming.join(format!("comic.db{suffix}")), false)?,
-                "發現 SQLite 交易檔，請先用舊版確認資料完整並正常關閉。已保留所有檔案"
+                "發現 SQLite 交易檔，請先用舊版確認資料完整並正常關閉。已保留舊資料庫"
             );
         }
         Ok(Some(db))
     }
 
-    fn backup(&self, items: &[Item]) -> Result<PathBuf> {
-        let dir = self.roaming.join("backups");
-        if !plain(&dir, true)? {
-            fs::create_dir(&dir)?;
-        }
-        let mut tmp = tempfile::Builder::new()
-            .prefix("legacy-")
-            .tempfile_in(&dir)?;
-        let mut zip = ZipWriter::new(tmp.as_file_mut());
-        for item in items {
-            let method = if item.member.ends_with(".jpg") {
-                CompressionMethod::Stored
-            } else {
-                CompressionMethod::Deflated
-            };
-            let options = SimpleFileOptions::default()
-                .compression_method(method)
-                .large_file(item.size >= u32::MAX as u64);
-            zip.start_file(&item.member, options)?;
-            let size = io::copy(&mut open_source(&item.path)?, &mut zip)?;
-            ensure!(size == item.size, "備份時舊資料已變動，請重新啟動");
-        }
-        zip.finish()?.sync_all()?;
-        let path = dir.join(format!(
-            "legacy-{}.zip",
-            chrono::Local::now().format("%Y%m%d-%H%M%S-%f")
-        ));
-        tmp.persist_noclobber(&path).map_err(|e| e.error)?;
-        Ok(path)
+    fn decide(&self, cleanup: bool) -> Result<()> {
+        #[cfg(windows)]
+        return self.decide_with(cleanup, recycle::move_items);
+        #[cfg(not(windows))]
+        self.decide_with(cleanup, |_| anyhow::bail!("舊資料清理只支援 Windows"))
     }
 
-    fn verify_and_clear(&self, items: &[Item], archive: &Path, db: Option<File>) -> Result<()> {
-        let mut zip = ZipArchive::new(open_source(archive)?)?;
-        ensure!(zip.len() == items.len(), "備份項目數不一致");
-        let mut hashes = Vec::with_capacity(items.len());
-        for (index, item) in items.iter().enumerate() {
-            let entry = zip.by_index(index)?;
-            ensure!(
-                entry.name() == item.member && entry.size() == item.size,
-                "備份內容不一致"
-            );
-            let hash = digest(entry)?;
-            ensure!(hash == digest(open_source(&item.path)?)?, "備份驗證失敗");
-            hashes.push(hash);
-        }
-        ensure!(self.inventory()? == items, "舊資料已變動，請重新啟動");
-        let mut db = db;
-        for (item, hash) in items.iter().zip(hashes) {
-            let parent = item.path.parent().context("無效的舊資料路徑")?;
-            ensure!(
-                plain(parent, true)? && digest(open_source(&item.path)?)? == hash,
-                "原檔已變動，已停止清理"
-            );
-            if item.member == "Roaming/comic.db" {
-                self.check_database()?;
-                drop(db.take());
-            }
-            fs::remove_file(&item.path)
-                .with_context(|| format!("無法移除 {}", item.path.display()))?;
-        }
-        // Never recursively delete a cache directory. Unknown files are retained.
-        if items
-            .iter()
-            .any(|i| i.member.starts_with("Roaming/thumb_cache/"))
-        {
-            let _ = fs::remove_dir(self.roaming.join("thumb_cache"));
-        }
-        Ok(())
-    }
-
-    fn decide(&self, cleanup: bool) -> Result<Option<PathBuf>> {
+    fn decide_with(&self, cleanup: bool, recycle: impl Fn(&[Item]) -> Result<()>) -> Result<()> {
         let mut offered = self
             .offered
             .lock()
             .map_err(|_| anyhow::anyhow!("無法讀取清理狀態"))?;
-        let items = offered.as_ref().context("請先確認舊資料清單")?;
+        let items = offered.as_mut().context("請先確認舊資料清單")?;
         let marker = self.roaming.join(MARKER);
         ensure!(
             plain(&self.roaming, true)? && !plain(&marker, false)?,
             "舊資料已處理"
         );
-        let result = if cleanup {
+        if cleanup {
             ensure!(
-                self.inventory()? == *items,
+                self.inventory()? == *items && !items.is_empty(),
                 "舊資料已變動，請重新啟動後再試"
             );
+            // Hold the database read lock until every less critical file has moved.
             let db = self.check_database()?;
-            let archive = self.backup(items).context("無法建立備份，原檔已保留")?;
-            self.verify_and_clear(items, &archive, db)
-                .with_context(|| format!("清理未完成，備份位置 {}", archive.display()))?;
-            Some(archive)
+            let move_batch = |batch: &[Item]| -> Result<()> {
+                if batch.is_empty() {
+                    return Ok(());
+                }
+                ensure!(
+                    batch.iter().all(Item::unchanged),
+                    "舊資料已變動，請重新啟動後再試"
+                );
+                recycle(batch)?;
+                for item in batch {
+                    ensure!(
+                        !item.path.try_exists()?,
+                        "未移至資源回收筒 {}",
+                        item.path.display()
+                    );
+                }
+                Ok(())
+            };
+            let result = (|| -> Result<()> {
+                let (cache, database) =
+                    items.split_at(items.partition_point(|i| i.kind != Kind::Database));
+                move_batch(cache)?;
+                if !database.is_empty() {
+                    ensure!(
+                        db.is_some() && self.check_database()?.is_some(),
+                        "舊資料庫已變動"
+                    );
+                    drop(db);
+                    move_batch(database)?;
+                }
+                Ok(())
+            })();
+            if let Err(error) = result {
+                // Retry only the original items still present, never newly discovered files.
+                items.retain(|i| i.path.try_exists().unwrap_or(true));
+                return Err(error).context("清理未完成。已移動的檔案可從資源回收筒還原");
+            }
+        }
+        atomic_json(&marker, &serde_json::json!({"cleanup":cleanup})).context(if cleanup {
+            "已移至資源回收筒，但無法儲存紀錄"
         } else {
-            None
-        };
-        atomic_json(
-            &marker,
-            &serde_json::json!({"cleanup":cleanup,"backup":result}),
-        )
-        .with_context(|| match &result {
-            Some(path) => format!("已清理，但無法儲存紀錄。備份位置 {}", path.display()),
-            None => "已保留舊資料，但無法儲存選擇".to_owned(),
+            "已保留舊資料，但無法儲存選擇"
         })?;
         *offered = None;
-        Ok(result)
+        Ok(())
     }
 }
 
@@ -321,7 +296,7 @@ pub async fn legacy_cleanup_status(
 pub async fn legacy_cleanup_decide(
     window: tauri::WebviewWindow,
     cleanup: bool,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<(), String> {
     if window.label() != "main" {
         return Err("請從主視窗處理舊資料".into());
     }

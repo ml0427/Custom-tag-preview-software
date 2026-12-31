@@ -8,7 +8,6 @@ export interface LegacyCleanupStatus {
   thumbnails: number
   icons: number
   bytes: number
-  backupDir: string
   migrationDetected: boolean
 }
 
@@ -16,18 +15,31 @@ const props = defineProps<{ status: LegacyCleanupStatus | string }>()
 const emit = defineEmits<{ (event: 'close'): void }>()
 const dialog = ref<HTMLDialogElement>()
 const safeButton = ref<HTMLButtonElement>()
-const pathField = ref<HTMLTextAreaElement>()
 const info = ref(typeof props.status === 'string' ? null : props.status)
 const error = ref(typeof props.status === 'string' ? props.status : '')
 const busy = ref<'check' | 'keep' | 'clean' | null>(null)
 const confirmed = ref(false)
-const backup = ref('')
-const copyHint = ref('')
+const step = ref<'choose' | 'confirm' | 'done'>('choose')
 const needsConfirmation = computed(() => !!info.value?.database)
+const canClean = computed(() => !needsConfirmation.value || confirmed.value)
 const count = (n: number) => n.toLocaleString('zh-TW')
 
-onMounted(() => dialog.value?.showModal())
-onBeforeUnmount(() => dialog.value?.close())
+// Disabled controls can leave focus on the document. Handle Esc before the
+// WebView's native close request, even while a decision is still running.
+function onEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !dialog.value?.open || event.isComposing) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (!event.repeat) cancel()
+}
+onMounted(() => {
+  dialog.value?.showModal()
+  window.addEventListener('keydown', onEscape, true)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onEscape, true)
+  dialog.value?.close()
+})
 
 async function retryCheck() {
   if (busy.value || info.value) return
@@ -45,14 +57,24 @@ async function retryCheck() {
   }
 }
 
+async function changeStep(next: 'choose' | 'confirm') {
+  if (busy.value || step.value === 'done' || (next === 'confirm' && !canClean.value)) return
+  step.value = next
+  error.value = ''
+  await nextTick()
+  safeButton.value?.focus()
+}
+
 async function decide(cleanup: boolean) {
-  if (busy.value || backup.value || !info.value || (cleanup && needsConfirmation.value && !confirmed.value)) return
+  if (busy.value || !info.value) return
+  if (cleanup && (step.value !== 'confirm' || !canClean.value)) return
+  if (!cleanup && step.value !== 'choose') return
   busy.value = cleanup ? 'clean' : 'keep'
   error.value = ''
   try {
-    const path = await invoke<string | null>('legacy_cleanup_decide', { cleanup })
-    if (!path) return emit('close')
-    backup.value = path
+    await invoke<void>('legacy_cleanup_decide', { cleanup })
+    if (!cleanup) return emit('close')
+    step.value = 'done'
   } catch (reason) {
     error.value = String(reason)
   } finally {
@@ -64,39 +86,26 @@ async function decide(cleanup: boolean) {
 
 function cancel() {
   if (busy.value) return
-  if (backup.value || !info.value) emit('close')
+  if (step.value === 'confirm') void changeStep('choose')
+  else if (step.value === 'done' || !info.value) emit('close')
   else void decide(false)
-}
-
-async function copyPath() {
-  try {
-    await navigator.clipboard.writeText(backup.value)
-    copyHint.value = '已複製備份路徑。'
-  } catch {
-    pathField.value?.focus()
-    pathField.value?.select()
-    copyHint.value = '已選取路徑，請按 Ctrl+C 複製。'
-  }
 }
 </script>
 
 <template>
   <dialog ref="dialog" aria-modal="true" aria-labelledby="legacy-title" aria-describedby="legacy-summary"
     @cancel.prevent="cancel" @keydown.stop>
-    <template v-if="backup">
-      <h2 id="legacy-title">已備份並清除舊版資料</h2>
-      <p id="legacy-summary">請妥善保存這份 ZIP 備份。</p>
-      <textarea ref="pathField" aria-label="ZIP 備份完整路徑" readonly rows="3" :value="backup" />
-      <p v-if="copyHint" role="status">{{ copyHint }}</p>
+    <template v-if="step === 'done'">
+      <h2 id="legacy-title">舊資料已移至資源回收筒</h2>
+      <p id="legacy-summary">如果需要這些檔案，可以在清空前到 Windows 資源回收筒還原。</p>
       <footer>
-        <button type="button" @click="copyPath">複製備份路徑</button>
         <button ref="safeButton" type="button" class="primary" @click="emit('close')">關閉</button>
       </footer>
     </template>
 
     <template v-else-if="info">
-      <h2 id="legacy-title">要清理舊版資料嗎？</h2>
-      <p id="legacy-summary">清理會先將下列檔案備份成一個 ZIP，逐檔驗證後再清除原檔。清理不會移轉標籤，現有的 .ctp 資料與程式設定都會保留。</p>
+      <h2 id="legacy-title">{{ step === 'confirm' ? '確定要將舊資料移至資源回收筒嗎？' : '要清理舊版資料嗎？' }}</h2>
+      <p id="legacy-summary">清理會將下列檔案移至 Windows 資源回收筒。清理不會移轉標籤，現有的 .ctp 資料與程式設定都會保留。</p>
       <dl>
         <div v-if="info.database"><dt>舊版資料庫</dt><dd>{{ count(info.database) }} 個檔案</dd></div>
         <div v-if="info.thumbnails"><dt>縮圖快取</dt><dd>{{ count(info.thumbnails) }} 個檔案</dd></div>
@@ -104,20 +113,24 @@ async function copyPath() {
         <div class="total"><dt>原檔總大小</dt><dd>{{ info.bytes ? formatSize(info.bytes) : '0 B' }}</dd></div>
       </dl>
       <p v-if="info.icons">移除舊版專用圖示後，手動建立的舊捷徑可能無法顯示原本的圖示。</p>
-      <p>備份資料夾<span class="path">{{ info.backupDir }}</span></p>
-      <div v-if="needsConfirmation" class="warning">
+      <div v-if="step === 'choose' && needsConfirmation" class="warning">
         <strong>{{ info.migrationDetected ? '請確認舊標籤是否已全部移轉' : '未偵測到標籤移轉紀錄' }}</strong>
         <p v-if="info.migrationDetected">有部分移轉跡象，仍無法確認所有標籤都已移轉。</p>
         <p>如果尚未移轉，或不確定舊標籤是否已經存入 .ctp，請選「保留舊資料」。</p>
         <label><input v-model="confirmed" type="checkbox" :disabled="!!busy" />我確認需要的舊標籤都已移轉，或已不需要舊標籤。</label>
       </div>
-      <p>選擇「保留舊資料」或按 Esc，之後不再詢問。</p>
-      <p v-if="busy" role="status">{{ busy === 'clean' ? '正在備份、驗證並清理，請勿關閉程式…' : '正在儲存選擇…' }}</p>
+      <p v-if="step === 'confirm'">清空資源回收筒後，就無法從中還原這些檔案。按 Esc 可返回上一步。</p>
+      <p v-else>選擇「保留舊資料」或按 Esc，之後不再詢問。</p>
+      <p v-if="busy" role="status">{{ busy === 'clean' ? '正在移至資源回收筒，請勿關閉程式…' : '正在儲存選擇…' }}</p>
       <p v-if="error" role="alert">{{ error }}</p>
-      <footer>
+      <footer v-if="step === 'confirm'">
+        <button type="button" :disabled="!!busy || !canClean" @click="decide(true)">移至資源回收筒</button>
+        <button ref="safeButton" type="button" class="primary" :disabled="!!busy" @click="cancel">返回</button>
+      </footer>
+      <footer v-else>
         <button v-if="error" type="button" @click="emit('close')">本次略過</button>
         <button ref="safeButton" type="button" class="primary" autofocus :disabled="!!busy" @click="decide(false)">保留舊資料</button>
-        <button type="button" :disabled="!!busy || (needsConfirmation && !confirmed)" @click="decide(true)">備份並清除</button>
+        <button type="button" :disabled="!!busy || !canClean" @click="changeStep('confirm')">清除舊資料</button>
       </footer>
     </template>
 
@@ -155,13 +168,11 @@ dl, .warning { margin-top: 14px; padding: 10px 14px; background: var(--surface-p
 dl div { display: flex; gap: 8px; justify-content: space-between; }
 dd { font-variant-numeric: tabular-nums; }
 .total { border-top: 1px solid var(--line-default); margin-top: 6px; padding-top: 6px; font-weight: 600; }
-.path, textarea, [role="alert"] { display: block; overflow-wrap: anywhere; user-select: text; color: var(--content-primary); }
-textarea { width: 100%; padding: 8px; margin-top: 10px; resize: vertical; font: inherit; background: var(--surface-panel); border: 1px solid var(--line-default); border-radius: var(--radius-sm); }
 .warning { border-left: 3px solid var(--color-warning); background: var(--color-warning-bg-subtle); }
 .warning p { color: inherit; margin-top: 3px; }
 label { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; cursor: pointer; }
 input { flex: none; margin-top: .3em; accent-color: var(--accent); }
-[role="alert"] { color: var(--color-danger); white-space: pre-wrap; }
+[role="alert"] { overflow-wrap: anywhere; user-select: text; color: var(--color-danger); white-space: pre-wrap; }
 footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 18px; }
 button { padding: 7px 14px; border: 1px solid var(--line-default); color: inherit; background: var(--surface-panel); border-radius: var(--radius-sm); font: inherit; }
 button:disabled { opacity: .5; cursor: not-allowed; }

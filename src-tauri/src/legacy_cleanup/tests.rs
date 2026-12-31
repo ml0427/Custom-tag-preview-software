@@ -25,7 +25,7 @@ fn no_prompt_until_legacy_files_exist_and_keep_is_permanent() {
     assert_eq!((info.database, info.thumbnails, info.icons), (1, 2, 0));
     assert!(!info.migration_detected);
     assert_eq!(info.bytes, DB.len() as u64 + 6);
-    assert!(app.decide(false).unwrap().is_none());
+    app.decide(false).unwrap();
     assert!(app.decide(true).is_err());
     assert!(app.roaming.join("thumb_cache/42.jpg").exists());
     assert_eq!(fs::read(app.roaming.join("comic.db")).unwrap(), DB);
@@ -34,8 +34,15 @@ fn no_prompt_until_legacy_files_exist_and_keep_is_permanent() {
     assert!(restarted.status().unwrap().is_none());
 }
 
+fn simulate_recycle(tmp: &TempDir, items: &[Item]) -> Result<()> {
+    for item in items {
+        fs::rename(&item.path, tmp.path().join(item.path.file_name().unwrap()))?;
+    }
+    Ok(())
+}
+
 #[test]
-fn verified_backup_is_restorable_and_only_old_data_is_removed() {
+fn only_old_data_is_recycled_and_previous_backups_are_untouched() {
     let (_tmp, app) = fixture();
     legacy(&app);
     fs::create_dir(app.roaming.join("backups")).unwrap();
@@ -60,21 +67,21 @@ fn verified_backup_is_restorable_and_only_old_data_is_removed() {
     let info = app.status().unwrap().unwrap();
     assert!(info.migration_detected);
     assert_eq!(info.icons, 0);
-    let zip_path = app.decide(true).unwrap().unwrap();
-    assert_eq!(zip_path.parent().unwrap(), info.backup_dir);
-    let mut zip = ZipArchive::new(File::open(zip_path).unwrap()).unwrap();
-    assert_eq!(zip.len(), 3);
+    app.decide_with(true, |items| simulate_recycle(&_tmp, items))
+        .unwrap();
+    assert_eq!(
+        fs::read_dir(app.roaming.join("backups")).unwrap().count(),
+        1
+    );
     for (path, data) in [
         ("comic.db", DB),
         ("thumb_cache/42.jpg", b"jpeg"),
         ("thumb_cache/42.version.json", b"{}"),
     ] {
-        let mut bytes = Vec::new();
-        zip.by_name(&format!("Roaming/{path}"))
-            .unwrap()
-            .read_to_end(&mut bytes)
-            .unwrap();
-        assert_eq!(bytes, data);
+        assert_eq!(
+            fs::read(_tmp.path().join(Path::new(path).file_name().unwrap())).unwrap(),
+            data
+        );
         assert!(!app.roaming.join(path).exists());
     }
     for name in keep {
@@ -90,30 +97,44 @@ fn verified_backup_is_restorable_and_only_old_data_is_removed() {
 }
 
 #[test]
-fn backup_creation_failure_preserves_everything_for_retry() {
-    let (_tmp, app) = fixture();
+fn failed_recycling_preserves_database_and_retries_only_pending_items() {
+    let (tmp, app) = fixture();
     legacy(&app);
     app.status().unwrap().unwrap();
-    fs::write(app.roaming.join("backups"), b"occupied").unwrap();
-    assert!(app.decide(true).is_err());
+    assert!(app.decide_with(true, |_| Ok(())).is_err());
     assert_eq!(app.inventory().unwrap().len(), 3);
+    assert!(app
+        .decide_with(true, |batch| {
+            assert_eq!(batch.len(), 2);
+            simulate_recycle(&tmp, &batch[..1])?;
+            anyhow::bail!("cancelled")
+        })
+        .is_err());
+    assert_eq!(app.inventory().unwrap().len(), 2);
+    assert_eq!(fs::read(app.roaming.join("comic.db")).unwrap(), DB);
     assert!(!app.roaming.join(MARKER).exists());
-    fs::remove_file(app.roaming.join("backups")).unwrap();
-    assert!(app.decide(true).unwrap().unwrap().is_file());
-    assert!(!app.roaming.join("thumb_cache").exists());
+    assert!(!app.roaming.join("backups").exists());
+    app.decide_with(true, |items| simulate_recycle(&tmp, items))
+        .unwrap();
+    assert!(app.inventory().unwrap().is_empty());
+    assert!(app.roaming.join("thumb_cache").is_dir());
+    assert!(app.roaming.join(MARKER).is_file());
 }
 
 #[test]
-fn changed_or_corrupt_backup_cannot_trigger_deletion() {
-    let (_tmp, app) = fixture();
+fn changes_during_recycling_prevent_database_removal() {
+    let (tmp, app) = fixture();
     legacy(&app);
-    let items = app.inventory().unwrap();
-    let path = app.backup(&items).unwrap();
-    fs::write(app.roaming.join("thumb_cache/42.jpg"), b"diff").unwrap();
-    assert!(app.verify_and_clear(&items, &path, None).is_err());
-    fs::write(&path, b"invalid zip").unwrap();
-    assert!(app.verify_and_clear(&items, &path, None).is_err());
-    assert_eq!(app.inventory().unwrap().len(), 3);
+    app.status().unwrap().unwrap();
+    assert!(app
+        .decide_with(true, |items| {
+            simulate_recycle(&tmp, items)?;
+            fs::write(app.roaming.join("comic.db-wal"), b"pending")?;
+            Ok(())
+        })
+        .is_err());
+    assert_eq!(fs::read(app.roaming.join("comic.db")).unwrap(), DB);
+    assert!(!app.roaming.join(MARKER).exists());
 }
 
 #[test]
@@ -157,5 +178,46 @@ fn open_database_writer_blocks_cleanup() {
     assert!(app.decide(true).is_err());
     assert_eq!(app.inventory().unwrap().len(), 3);
     drop(writer);
-    assert!(app.decide(true).is_ok());
+    app.decide_with(true, |items| simulate_recycle(&_tmp, items))
+        .unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Uses the Windows Recycle Bin for temporary test files"]
+fn real_recycle_and_restore() {
+    let (_tmp, app) = fixture();
+    legacy(&app);
+    app.status().unwrap().unwrap();
+    let result = app.decide(true);
+    let mut recycled = trash::os_limited::list()
+        .unwrap()
+        .into_iter()
+        .filter(|i| i.original_parent.starts_with(&app.roaming))
+        .collect::<Vec<_>>();
+    let count = recycled.len();
+    for item in &mut recycled {
+        let name = match item.name.as_str() {
+            "comic" | "comic.db" => "comic.db",
+            "42" | "42.jpg" => "42.jpg",
+            "42.version" | "42.version.json" => "42.version.json",
+            _ => panic!("unexpected file in isolated recycle test"),
+        };
+        item.name = name.to_owned();
+    }
+    if count > 0 {
+        trash::os_limited::restore_all(recycled).unwrap();
+    }
+    result.unwrap();
+    assert_eq!(count, 3);
+    assert_eq!(fs::read(app.roaming.join("comic.db")).unwrap(), DB);
+    assert_eq!(
+        fs::read(app.roaming.join("thumb_cache/42.jpg")).unwrap(),
+        b"jpeg"
+    );
+    assert_eq!(
+        fs::read(app.roaming.join("thumb_cache/42.version.json")).unwrap(),
+        b"{}"
+    );
+    assert!(!app.roaming.join("backups").exists());
 }
