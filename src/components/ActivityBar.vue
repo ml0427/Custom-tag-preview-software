@@ -9,14 +9,13 @@ defineProps<{ active: string | null }>();
 const emit = defineEmits<{ (e: 'select', id: string): void }>();
 
 const mainItems: Array<{
-  id: 'workspace' | 'tags' | 'file-health';
+  id: 'workspace' | 'tags';
   label: string;
   shortLabel: string;
   icon: AppIconName;
 }> = [
   { id: 'workspace', label: '工作目錄', shortLabel: '目錄', icon: 'folder' },
   { id: 'tags', label: '標籤篩選', shortLabel: '標籤', icon: 'tag' },
-  { id: 'file-health', label: '檔案健檢', shortLabel: '健檢', icon: 'shield' },
 ];
 </script>
 

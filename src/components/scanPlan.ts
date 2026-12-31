@@ -1,21 +1,39 @@
-import type { ScanPreviewItem, TagRuleInput } from '../api';
+import { invoke } from '@tauri-apps/api/core';
+import type { FolderRulePreset, ItemType } from '../api';
 
-export interface ScanPlanApi {
-  applyTagScan: (
-    scopePath: string,
-    rules: TagRuleInput[],
-    expectedPlan: ScanPreviewItem[],
-  ) => Promise<{ added: number; updated: number; removed: number; tagged: number }>;
+export interface FolderRuleSettings {
+  local: FolderRulePreset | null;
+  parent: string | null;
+  inherited: FolderRulePreset | null;
+}
+export interface FolderRuleChoice {
+  path: string;
+  presetId: number | null;
+  recursive: boolean;
+  existing: boolean;
+  clear: boolean;
+}
+export interface FolderPlan {
+  snapshot: string;
+  files: number;
+  folders: number;
+  changes: { path: string; added: string[]; removed: string[] }[];
 }
 
-export const scanPlanHasChanges = (items: ScanPreviewItem[]): boolean => items.some(item => (
-  item.isNew || item.addedTags.length > 0 || item.removedTags.length > 0
-));
+export const boundType = (types: ItemType[], preset?: FolderRulePreset | null) =>
+  types.find(t => t.id === preset?.presetTypeId && t.name === preset.presetName);
 
-/** Apply exactly the plan the user reviewed; the backend rechecks its snapshot. */
-export const applyReviewedScanPlan = (
-  client: ScanPlanApi,
-  scopePath: string,
-  rules: TagRuleInput[],
-  expectedPlan: ScanPreviewItem[],
-) => client.applyTagScan(scopePath, rules, expectedPlan);
+export function ruleChoice(path: string, presetId: number | null, recursive: boolean, existing: boolean, clear: boolean, hasRules: boolean): FolderRuleChoice {
+  return {
+    path, presetId, recursive: presetId != null && presetId > 0 && recursive,
+    existing: hasRules && existing,
+    clear: hasRules && existing && clear,
+  };
+}
+
+export const loadSettings = (path: string) =>
+  invoke<FolderRuleSettings>('folder_rule_settings', { path });
+export const previewRules = (input: FolderRuleChoice) =>
+  invoke<FolderPlan>('preview_folder_rules', { input });
+export const saveRules = (input: FolderRuleChoice, preview?: FolderPlan | null) =>
+  invoke<FolderPlan>('apply_folder_rules', { input, expected: preview?.snapshot ?? null });

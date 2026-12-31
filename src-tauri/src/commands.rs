@@ -1,29 +1,35 @@
 mod debug;
-mod duplicates;
-mod external;
-mod intake;
-mod filesystem;
-mod folder_rule_presets;
-mod helpers;
-mod item_lifecycle;
-mod item_types;
-mod items;
-mod rules;
 mod rule_plan;
-mod scan;
-mod sources;
-mod tags;
-
 pub use debug::*;
-pub use duplicates::*;
+mod external;
 pub use external::*;
-pub use intake::*;
+mod filesystem;
 pub use filesystem::*;
+mod folder_rule_presets;
 pub use folder_rule_presets::*;
-pub use item_lifecycle::*;
+mod item_types;
 pub use item_types::*;
+mod items;
 pub use items::*;
+mod rules;
 pub use rules::*;
+mod scan;
 pub use scan::*;
-pub use sources::*;
+mod tags;
 pub use tags::*;
+mod covers;
+pub use covers::*;
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) mod undo;
+pub use undo::*;
+mod transfer;
+pub use transfer::*;
+mod tag_groups;
+pub use tag_groups::*;
+
+pub(crate) fn exclusive_for_policy() -> anyhow::Result<std::sync::MutexGuard<'static, ()>> {
+    transfer::exclusive()
+}

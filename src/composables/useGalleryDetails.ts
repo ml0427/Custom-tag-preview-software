@@ -7,7 +7,7 @@ export function useGalleryDetails(options: {
   previewTab: Ref<'info' | 'edit'>;
   isPreviewOpen: Ref<boolean>;
   selectItem: (item: FileItem) => void;
-  importItem: (path: string) => Promise<Item>;
+  readItem: (path: string) => Promise<Item | null>;
   reloadItems: () => Promise<unknown>;
   onError: (error: unknown) => void;
 }) {
@@ -18,9 +18,9 @@ export function useGalleryDetails(options: {
     if (options.itemByPath.value.has(pathKey(item.path))) return;
 
     try {
-      await options.importItem(item.path);
+      if (!await options.readItem(item.path)) throw new Error('檔案已不存在');
       await options.reloadItems();
-      // Selection and visibility may have changed while importing; leave them alone.
+      // Selection and visibility may have changed while reading; leave them alone.
     } catch (error) {
       options.onError(error);
     }

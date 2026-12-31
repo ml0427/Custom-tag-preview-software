@@ -11,7 +11,6 @@ const props = defineProps<{
   paged: boolean;
   current: GalleryFilter;
   tags: Tag[];
-  sizeLabel: string;
 }>();
 const emit = defineEmits<{
   (e: 'clear'): void;
@@ -29,11 +28,9 @@ const active = computed(() => groupKeys.flatMap(group =>
     <span v-else class="summary" aria-live="polite">
       <span v-if="paged">共 {{ totalCount }} 項 · 本頁 {{ count }} 項</span>
       <span v-else>顯示 {{ count }}<template v-if="count !== totalCount"> / {{ totalCount }}</template> 項</span>
-      <span v-if="sizeLabel"> · {{ sizeLabel }}</span>
       <span v-if="current.frequent"> · 依開啟次數排序</span>
     </span>
     <button v-if="(count || !current.search) && (current.search || current.frequent || active.length)" class="clear" @click="emit('clear')">清除篩選</button>
-    <slot />
     <div v-if="active.length" class="conditions">
       <button v-for="tag in active" :key="tag.id" class="filter" :class="{ exclude: tag.group === 'exclude' }"
         :title="tag.label" :aria-label="'移除條件 ' + tag.label" @click="emit('remove', tag.group, tag.id)">

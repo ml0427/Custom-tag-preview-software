@@ -21,12 +21,13 @@ const toastIcon = (type: string): AppIconName => {
   </div>
 
   <Teleport to="body">
-    <div v-if="confirmState.visible" class="confirm-overlay" @click.self="resolveConfirm(false)">
+    <div v-if="confirmState.visible" class="confirm-overlay" @click.self="resolveConfirm(confirmState.skipLabel ? null : false)">
       <div class="confirm-dialog confirm-card workbench-card" role="alertdialog" aria-modal="true">
         <span class="confirm-icon"><AppIcon name="alert" :size="20" /></span>
         <span class="confirm-kicker">Confirm action</span>
         <p class="confirm-message">{{ confirmState.message }}</p>
         <div class="confirm-actions">
+          <button v-if="confirmState.skipLabel" class="btn-cancel" @click="resolveConfirm(null)">{{ confirmState.skipLabel }}</button>
           <button class="btn-cancel" @click="resolveConfirm(false)">{{ confirmState.cancelLabel ?? '取消' }}</button>
           <button class="btn-ok" @click="resolveConfirm(true)">{{ confirmState.confirmLabel ?? '確定' }}</button>
         </div>
@@ -83,6 +84,10 @@ const toastIcon = (type: string): AppIconName => {
 .toast-error .toast-icon { color: var(--color-danger); }
 
 .toast-message {
+  max-height: 42vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
   min-width: 0;
   line-height: 1.45;
 }
@@ -106,7 +111,7 @@ const toastIcon = (type: string): AppIconName => {
   position: relative;
   padding: 26px 28px 24px;
   min-width: 280px;
-  max-width: 400px;
+  max-width: min(90vw, 500px);
   border-left: 2px solid var(--catalog-spine);
 }
 
@@ -131,6 +136,9 @@ const toastIcon = (type: string): AppIconName => {
 }
 
 .confirm-message {
+  max-height: 50vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
   font-size: 0.95rem;
   color: var(--text-primary);
   margin-top: 6px;
@@ -140,6 +148,7 @@ const toastIcon = (type: string): AppIconName => {
 }
 
 .confirm-actions {
+  flex-wrap: wrap;
   display: flex;
   justify-content: flex-end;
   gap: 10px;

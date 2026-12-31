@@ -1,56 +1,57 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { ref, watch, onBeforeUnmount } from 'vue';
 import { api } from '../api';
+import { pathKey } from '../utils/pathKey';
+import { useToast } from '../composables/useToast';
 
+import { beginFileDrag, dropFiles, dragPaths, isFileDrag } from '../composables/useFileOperations'
+import { pin } from '../composables/useExplorer'
 const props = defineProps<{
   path: string;
   label: string;
   depth: number;
   selectedPath: string | null;
   isRoot?: boolean;
+  favorite?: boolean;
 }>();
 
 const emit = defineEmits<{
-  (e: 'select', path: string): void;
-  (e: 'contextmenu', payload: { path: string; x: number; y: number }): void;
+  (e: 'select'|'openTab', path: string): void;
+  (e: 'contextmenu', payload: { path: string; event: MouseEvent }): void;
 }>();
 
+const { show } = useToast();
 const expanded = ref(false);
 const children = ref<string[]>([]);
-const loaded = ref(false);
 const loading = ref(false);
 const hasChildren = ref<boolean | null>(null);
 
 const getLabel = (p: string) => p.replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? p;
 
 const toggle = async () => {
-  if (!expanded.value) {
-    if (!loaded.value) {
-      loading.value = true;
-      try {
-        const raw = await api.listSubdirs(props.path);
-        children.value = raw.slice().sort((a, b) =>
-          getLabel(a).localeCompare(getLabel(b), 'zh-TW', { sensitivity: 'base' })
-        );
-        hasChildren.value = children.value.length > 0;
-      } catch {
-        hasChildren.value = false;
-      } finally {
-        loading.value = false;
-        loaded.value = true;
-      }
-    }
-    expanded.value = true;
-  } else {
+  if (loading.value) return;
+  if (expanded.value) {
     expanded.value = false;
+    return;
+  }
+  loading.value = true;
+  try {
+    const raw = await api.listSubdirs(props.path);
+    children.value = raw.filter(path => getLabel(path).toLowerCase() !== '.ctp').sort((a, b) =>
+      getLabel(a).localeCompare(getLabel(b), 'zh-TW', { sensitivity: 'base' })
+    );
+    hasChildren.value = children.value.length > 0;
+    expanded.value = true;
+  } catch (error) {
+    show('無法讀取子資料夾：' + String(error), 'error');
+  } finally {
+    loading.value = false;
   }
 };
 
 watch(() => props.selectedPath, async (newPath) => {
   if (!newPath || expanded.value) return;
-  const selfNorm = props.path.replace(/\\/g, '/');
-  const newNorm = newPath.replace(/\\/g, '/');
-  if (newNorm.startsWith(selfNorm + '/')) {
+  if (pathKey(newPath).startsWith(pathKey(props.path) + '\\')) {
     await toggle();
   }
 }, { immediate: true });
@@ -61,15 +62,37 @@ const handleClick = () => {
 };
 
 const onContextMenu = (e: MouseEvent) => {
-  emit('contextmenu', { path: props.path, x: e.clientX, y: e.clientY });
+  emit('contextmenu', { path: props.path, event: e });
 };
+let timer = 0
+const leave = () => window.clearTimeout(timer)
+const hover = (event: DragEvent) => {
+  if (!isFileDrag(event)) return
+  leave()
+  if (!expanded.value) timer = window.setTimeout(toggle,600)
+}
+const start = (event:DragEvent) => {
+  beginFileDrag(event,[props.path])
+  if (props.favorite) event.dataTransfer?.setData('application/x-ctp-pin',props.path)
+}
+const drop = (event:DragEvent) => {
+  leave()
+  if (props.favorite && event.dataTransfer?.types.includes('application/x-ctp-pin')) pin(dragPaths(event),props.path)
+  else if (isFileDrag(event)) void dropFiles(event,props.path)
+}
+onBeforeUnmount(leave)
 </script>
 
 <template>
   <div class="tree-node" :style="{ '--depth': depth }">
     <div
       class="node-row"
-      :class="{ active: selectedPath === path, root: isRoot }"
+      :class="{ active: selectedPath && pathKey(selectedPath) === pathKey(path), root: isRoot }"
+      role="button" tabindex="0" :aria-expanded="expanded"
+      @keydown.enter.stop="handleClick" @keydown.space.stop.prevent="toggle"
+      draggable="true" :data-ctp-path="path" :data-ctp-dest="path"
+      @dragstart="start" @dragenter="hover" @dragleave="leave" @dragover.prevent @drop.prevent.stop="drop"
+      @auxclick.middle.prevent="emit('openTab',path)"
       @click="handleClick"
       @contextmenu.prevent.stop="onContextMenu"
     >
@@ -106,6 +129,7 @@ const onContextMenu = (e: MouseEvent) => {
         :depth="depth + 1"
         :selectedPath="selectedPath"
         @select="(p) => emit('select', p)"
+        @openTab="emit('openTab',$event)"
         @contextmenu="(p) => emit('contextmenu', p)"
       />
     </div>
@@ -121,7 +145,7 @@ const onContextMenu = (e: MouseEvent) => {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 10px;
+  padding: 7px 10px;
   padding-left: calc(10px + var(--depth) * 14px);
   border-radius: var(--radius-sm);
   cursor: pointer;
@@ -181,8 +205,8 @@ const onContextMenu = (e: MouseEvent) => {
 }
 
 .node-icon svg {
-  width: 11px;
-  height: 11px;
+  width: 16px;
+  height: 16px;
   stroke: currentColor;
   fill: none;
   stroke-width: 1.5;
@@ -199,7 +223,7 @@ const onContextMenu = (e: MouseEvent) => {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-jp);
-  font-size: 12px;
+  font-size: clamp(12px, .8125rem, 19px);
   color: var(--text-secondary);
 }
 
@@ -214,10 +238,4 @@ const onContextMenu = (e: MouseEvent) => {
   width: 100%;
 }
 
-/* used by SourcePanel to insert dividers between source roots */
-.tree-sep {
-  height: 1px;
-  background: var(--border-subtle);
-  margin: 6px 10px;
-}
 </style>

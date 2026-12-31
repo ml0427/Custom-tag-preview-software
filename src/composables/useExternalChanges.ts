@@ -1,22 +1,23 @@
 import { ref, computed, getCurrentScope, onScopeDispose } from 'vue';
-import { api, type DirectoryPage, type Item, type ItemType } from '../api';
+import { api, type DirectoryPage, type Item } from '../api';
 import { pathKey } from '../utils/pathKey';
 import { useToast } from './useToast';
-import { resolveEffectiveItemRules } from '../utils/effectiveItemRules';
-import { reconcileDirectory } from './reconcileDirectory';
+import { computeExternalChanges } from './externalDiff';
 import type { ExternalChange, OriginalFile } from './externalDiff';
 export { computeExternalChanges, type ExternalChange, type ExternalChangeKind } from './externalDiff';
 
 // Both the gallery and health check compare a single directory listing. Stop
 // fetching pages once a newer navigation or refresh supersedes this request.
 export async function finishDirectoryItems(
-  path: string, first: DirectoryPage, isCurrent: () => boolean,
+  path: string, first: DirectoryPage, isCurrent: () => boolean, warnings?: Set<string>,
 ): Promise<Item[]> {
+  first.warnings?.forEach(warning => warnings?.add(warning));
   if (first.nextAfterId === null) return first.content;
   const items = [...first.content];
   let cursor = first.nextAfterId;
   while (isCurrent()) {
     const page = await api.getDirectoryItems(path, cursor);
+    page.warnings?.forEach(warning => warnings?.add(warning));
     items.push(...page.content);
     if (page.nextAfterId === null) break;
     if (page.nextAfterId <= cursor) throw new Error('工作目錄分頁位置無效');
@@ -32,30 +33,16 @@ export function useExternalChanges(sourcePath: () => string | null) {
   const isFixing = ref(false);
   const loadError = ref(false);
   const dismissedKeys = ref<Set<string>>(new Set());
-  let itemTypesCache: ItemType[] | null = null;
   let refreshToken = 0;
   if (getCurrentScope()) onScopeDispose(() => { refreshToken++; });
 
   const counts = computed(() => ({
     relocated: changes.value.filter(c => c.kind === 'relocated').length,
-    untracked: changes.value.filter(c => c.kind === 'untracked').length,
     missing: changes.value.filter(c => c.kind === 'missing').length,
     modified: changes.value.filter(c => c.kind === 'modified').length,
   }));
 
   const changeKey = (change: ExternalChange) => `${change.kind}::${pathKey(change.path)}`;
-
-  const getItemTypes = async (): Promise<ItemType[]> => {
-    itemTypesCache ??= await api.getItemTypes();
-    return itemTypesCache;
-  };
-
-  const importUntrackedItem = async (path: string): Promise<void> => {
-    const item = await api.quickImportItem(path, true);
-    const types = await getItemTypes();
-    const rules = await resolveEffectiveItemRules(item, types);
-    if (rules.length > 0) await api.applyRulesToItem(item.id, rules);
-  };
 
   const refresh = async () => {
     const token = ++refreshToken;
@@ -76,7 +63,7 @@ export function useExternalChanges(sourcePath: () => string | null) {
       if (!current()) return;
       const dbItems = await finishDirectoryItems(path, first, current);
       if (!current()) return;
-      const { changes: detected } = await reconcileDirectory(path, fileItems, dbItems, current);
+      const detected = computeExternalChanges(path, fileItems, dbItems);
       if (!current()) return;
       changes.value = detected.filter(c => !dismissedKeys.value.has(changeKey(c)));
     } catch (e) {
@@ -105,7 +92,7 @@ export function useExternalChanges(sourcePath: () => string | null) {
     if (token === refreshToken) await refresh();
   };
 
-  const importOne = (path: string) => perform(() => importUntrackedItem(path), '已匯入');
+  const dismissMove = (path: string) => perform(() => api.dismissMove(path), '已視為不同檔案');
 
   const removeMissingOne = (path: string) => perform(
     async () => {
@@ -115,7 +102,7 @@ export function useExternalChanges(sourcePath: () => string | null) {
       const files = await api.listDirFiles(directory);
       if (token !== refreshToken || directory !== sourcePath()) throw new Error('工作目錄已變更');
       if (files.some(file => pathKey(file.path) === pathKey(path))) throw new Error('項目已恢復，保留原紀錄');
-      await api.untrackItem(path, { allowMissing: true });
+      await api.removeMissing(path);
     }, '已移除紀錄',
     '確定移除紀錄？\n' + path + '\n此項目的標籤關聯、備註與開啟次數會一併移除。若檔案已移動，請先到新位置檢查。',
   );
@@ -150,7 +137,7 @@ export function useExternalChanges(sourcePath: () => string | null) {
     refresh,
     recheck,
     confirmMove,
-    importOne,
+    dismissMove,
     removeMissingOne,
     acceptModification,
     dismissOne,

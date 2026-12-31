@@ -1,8 +1,9 @@
+import { searchDirectory } from '../platform';
 import { ref, computed } from 'vue';
 import { api, type DirectoryPage, type Item, type FileItem } from '../api';
 import type { TagFilter } from '../utils/galleryFilters';
 import { pathKey } from '../utils/pathKey';
-import { reconcileDirectory } from './reconcileDirectory';
+import { computeExternalChanges } from './externalDiff';
 import { finishDirectoryItems, type ExternalChange } from './useExternalChanges';
 
 export type { ExternalChange, ExternalChangeKind } from './useExternalChanges';
@@ -40,18 +41,27 @@ export function useGalleryData(
   sortBy: () => GallerySortBy,
   sortDir: () => GallerySortDir,
   frequentMode: () => boolean = () => false,
+  recursive?: () => boolean,
 ) {
   const itemsData = ref<Item[]>([]);
   const fileItems = ref<FileItem[]>([]);
   const isLoading = ref(false);
   const loadError = ref<string | null>(null);
   const externalChanges = ref<ExternalChange[]>([]);
+  const directoryWarnings = ref<string[]>([]);
   const externalChangesReady = ref(false);
   const tagPage = ref(0);
   const tagTotalPages = ref(1);
   const tagTotalCount = ref(0);
   const TAG_PAGE_SIZE = 200;
   let loadGeneration = 0;
+  const searching = ref(false);
+  let request: AbortController | undefined;
+  function cancelSearch() {
+    request?.abort();
+    request = undefined;
+    searching.value = false;
+  }
   // The retry destination is not the last successfully rendered page.
   let requestedTagPage: { page: number; focusItemId?: number } = { page: 0 };
 
@@ -63,9 +73,9 @@ export function useGalleryData(
 
   const filteredFileItems = computed(() => {
     const filter = getFilter();
-    const base: FileItem[] = filter != null
+    const base: FileItem[] = filter != null || (recursive && gallerySearch().trim())
       ? itemsData.value.map(item => {
-        const ext = item.itemType === 'folder' ? '' : item.path.split('.').pop() || '';
+        const ext = item.itemType === 'folder' ? '' : item.name.includes('.') ? item.name.split('.').pop() || '' : '';
         const mtime = item.fileModifiedAt ? formatLocalMinute(item.fileModifiedAt) : '';
         return {
           name: item.name,
@@ -84,7 +94,7 @@ export function useGalleryData(
 
     const q = gallerySearch().trim().toLowerCase();
     let items = base;
-    if (q) {
+    if (q && !recursive) {
       // Filesystem mode keeps the real directory listing, but lets database
       // metadata make an otherwise unsearchable placeholder visible.
       items = items.filter(fileItem => {
@@ -130,6 +140,7 @@ export function useGalleryData(
   });
 
   const beginLoad = (): GalleryLoadContext => {
+    cancelSearch();
     const context: GalleryLoadContext = {
       generation: ++loadGeneration,
       path: sourcePath(),
@@ -145,6 +156,7 @@ export function useGalleryData(
     tagTotalCount.value = 0;
     externalChangesReady.value = false;
     externalChanges.value = [];
+    directoryWarnings.value = [];
     return context;
   };
 
@@ -154,16 +166,15 @@ export function useGalleryData(
     context: GalleryLoadContext, path: string, first: DirectoryPage,
   ) => {
     try {
+      const warnings = new Set(first.warnings);
       if (first.nextAfterId !== null) {
-        const all = await finishDirectoryItems(path, first, () => isCurrent(context));
+        const all = await finishDirectoryItems(path, first, () => isCurrent(context), warnings);
         if (!isCurrent(context)) return;
         // Publish once, instead of invalidating the grid and tag map on each page.
         itemsData.value = all;
       }
-      const result = await reconcileDirectory(path, fileItems.value, itemsData.value, () => isCurrent(context));
-      if (!isCurrent(context)) return;
-      itemsData.value = result.items;
-      externalChanges.value = result.changes;
+      directoryWarnings.value = [...warnings];
+      externalChanges.value = computeExternalChanges(path, fileItems.value, itemsData.value);
       externalChangesReady.value = true;
     } catch (error) {
       if (!isCurrent(context)) return;
@@ -225,6 +236,31 @@ export function useGalleryData(
       isLoading.value = false;
       return;
     }
+    if (recursive && context.search) {
+      const controller = new AbortController();
+      request = controller;
+      const { signal } = controller;
+      searching.value = true;
+      isLoading.value = false;
+      itemsData.value = [];
+      fileItems.value = [];
+      try {
+        if (!signal.aborted) {
+          const skipped = await searchDirectory(path, context.search, recursive(), batch => {
+            if (!signal.aborted && isCurrent(context)) itemsData.value.push(...batch);
+          }, signal);
+          if (skipped && !signal.aborted) directoryWarnings.value = ['搜尋略過 ' + skipped + ' 個無法讀取的位置'];
+        }
+      } catch (error) {
+        if (!signal.aborted && isCurrent(context)) loadError.value = String(error);
+      } finally {
+        if (isCurrent(context)) {
+          searching.value = false;
+          externalChangesReady.value = true;
+        }
+      }
+      return;
+    }
     try {
       const [files, first] = await Promise.all([
         api.listDirFiles(path).catch(error => {
@@ -236,7 +272,7 @@ export function useGalleryData(
       fileItems.value = files;
       itemsData.value = first.content;
       // Keep large folders browsable while any remaining direct children load.
-      // Never report missing or untracked files from a partial or failed read.
+      // Never report missing files from a partial or failed read.
       void finishDirectory(context, path, first);
     } catch (error) {
       if (!isCurrent(context)) return;
@@ -252,10 +288,13 @@ export function useGalleryData(
 
   return {
     itemsData,
+    searching,
+    cancelSearch,
     fileItems,
     isLoading,
     loadError,
     externalChanges,
+    directoryWarnings,
     externalChangesReady,
     tagPage,
     tagTotalPages,

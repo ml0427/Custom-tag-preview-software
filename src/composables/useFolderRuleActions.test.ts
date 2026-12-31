@@ -8,7 +8,6 @@ vi.mock('../api', async importOriginal => {
   return {
     ...actual,
     api: {
-      quickImportItem: vi.fn(),
       getItemByPath: vi.fn(),
       getFolderRulePreset: vi.fn(),
       applyRulesToItem: vi.fn(),

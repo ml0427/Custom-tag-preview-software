@@ -1,5 +1,4 @@
 import { api, type Item, type ItemType, type TagRuleInput } from '../api';
-import { ITEM_CATEGORIES_ENABLED } from '../featureFlags';
 
 const parentPathOf = (path: string): string | null => {
   const separator = path.includes('\\') ? '\\' : '/';
@@ -12,50 +11,33 @@ const parentPathOf = (path: string): string | null => {
   return parentPath.replace(/\\/g, separator);
 };
 
-const ruleSetForType = (types: ItemType[], typeId: number | null | undefined): ItemType | null => (
-  types.find(type => type.id === typeId) ?? null
-);
-
-export const findNearestTrackedParent = async (path: string): Promise<Item | null> => {
-  let currentPath = path;
-  while (true) {
-    const parentPath = parentPathOf(currentPath);
-    if (!parentPath || parentPath === currentPath) return null;
-
-    const parent = await api.getItemByPath(parentPath);
-    if (parent?.itemType === 'folder') return parent;
-    currentPath = parentPath;
-  }
-};
-
+// Rust resolves the full inheritance chain, including explicit stops.
 export const resolveEffectiveItemRuleSet = async (
   item: Item,
   types: ItemType[],
-  category?: string | null,
+  _category?: string | null,
 ): Promise<ItemType | null> => {
-  if (item.itemType === 'folder') {
-    const preset = await api.getFolderRulePreset(item.id);
-    return ruleSetForType(types, preset?.presetTypeId);
+  let folder = item;
+  if (item.itemType === 'file') {
+    const path = parentPathOf(item.path);
+    const parent = path ? await api.getItemByPath(path) : null;
+    if (!parent || parent.itemType !== 'folder') return null;
+    folder = parent;
   }
-
-  // 類型功能暫停時，不讓舊 category 覆蓋資料夾預設標籤規則。
-  const categoryName = category ?? item.category ?? 'default';
-  const categoryType = ITEM_CATEGORIES_ENABLED
-    ? types.find(type => type.name === categoryName) ?? null
-    : null;
-  if (categoryType?.tagRules.length) return categoryType;
-
-  const parent = await findNearestTrackedParent(item.path);
-  if (!parent) return categoryType;
-
-  const preset = await api.getFolderRulePreset(parent.id);
-  return ruleSetForType(types, preset?.presetTypeId) ?? categoryType;
+  const preset = await api.getFolderRulePreset(folder.id);
+  return types.find(type => type.id === preset?.presetTypeId) ?? null;
 };
 
 export const resolveEffectiveItemRules = async (
   item: Item,
   types: ItemType[],
   category?: string | null,
-): Promise<TagRuleInput[]> => (
-  (await resolveEffectiveItemRuleSet(item, types, category))?.tagRules ?? []
-);
+): Promise<TagRuleInput[]> => {
+  const type = await resolveEffectiveItemRuleSet(item, types, category);
+  if (!type) return [];
+  if (item.itemType === 'file' && type.extensions?.length
+      && !type.extensions.some(ext => item.path.toLowerCase().endsWith('.' + ext.replace(/^\./, '').toLowerCase()))) {
+    return [];
+  }
+  return type.tagRules;
+};

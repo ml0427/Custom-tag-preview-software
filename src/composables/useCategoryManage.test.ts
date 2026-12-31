@@ -4,7 +4,7 @@ import { useCategoryManage } from './useCategoryManage';
 
 const toast = vi.hoisted(() => ({ confirm: vi.fn(), show: vi.fn() }));
 vi.mock('./useToast', () => ({ useToast: () => toast }));
-vi.mock('../api', () => ({ api: { deleteItemType: vi.fn(), getItemTypes: vi.fn() } }));
+vi.mock('../api', () => ({ api: { deleteItemType: vi.fn(), getItemTypes: vi.fn(), updateItemType: vi.fn() } }));
 
 const folder: ItemType = {
     id: 1, name: 'default', displayName: '一般資料夾', icon: '📁', color: null,
@@ -14,6 +14,17 @@ const comic = { ...folder, id: 2, name: 'comic', displayName: '漫畫' };
 
 describe('規則集刪除', () => {
     beforeEach(() => vi.resetAllMocks());
+
+    it('編輯規則時保留原說明與穩定分組 ID', async () => {
+        const state = useCategoryManage();
+        const rule = { name: '作品類型', matchType: 'prefix', pattern: 'ABC', tagName: '作品', groupId: 8 };
+        const existing = { ...comic, tagRules: [rule] };
+        state.selectType(existing);
+        vi.mocked(api.updateItemType).mockResolvedValue(existing);
+        vi.mocked(api.getItemTypes).mockResolvedValue([existing]);
+        await state.save();
+        expect(api.updateItemType).toHaveBeenCalledWith(existing.id, expect.objectContaining({ tagRules: [rule] }));
+    });
 
     it('取消確認保留內建規則集與未儲存內容', async () => {
         const state = useCategoryManage();

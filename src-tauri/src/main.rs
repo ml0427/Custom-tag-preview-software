@@ -2,82 +2,70 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
-mod db;
 mod debug_log;
 mod models;
-mod scanner;
+mod platform;
+mod policy;
+#[cfg(windows)]
+mod shell;
+mod storage;
+
 mod thumbnail_cache;
 mod zip_utils;
 
-use serde_json::json;
 use tauri::Manager;
 use tauri_plugin_log::{Target, TargetKind};
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = platform::spawn_window(&handle, serde_json::Value::Null) {
+                    log::error!("無法開啟視窗 {error}");
+                }
+            });
+        }))
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                platform::release(window.app_handle(), window.label());
+            }
+        })
         .plugin(
             tauri_plugin_log::Builder::new()
                 .clear_targets()
                 .target(Target::new(TargetKind::Stdout))
                 .level(log::LevelFilter::Info)
-                .level_for("sqlx", log::LevelFilter::Warn)
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .register_uri_scheme_protocol("comic-cache", |_app_handle, request| {
-            let app_data_dir = _app_handle
-                .app_handle()
-                .path()
-                .app_data_dir()
-                .expect("failed to get app data dir");
-            let cache_dir = app_data_dir.join("thumb_cache");
-            let path = request.uri().path().trim_start_matches('/');
-            let file_path = cache_dir.join(path);
-
-            if let Ok(data) = std::fs::read(&file_path) {
-                let content_type = zip_utils::image_content_type(&data);
-                if let Some(debug_state) = _app_handle
-                    .app_handle()
-                    .try_state::<debug_log::DebugState>()
-                {
-                    debug_state.log_info(
-                        "thumbnail.protocol.hit",
-                        json!({
-                            "uri": request.uri().to_string(),
-                            "path": path,
-                            "file_path": file_path.to_string_lossy(),
-                            "bytes": data.len(),
-                            "content_type": content_type,
-                            "head": zip_utils::debug_hex_prefix(&data, 16),
-                        }),
-                    );
+            let token = request.uri().path().trim_start_matches('/');
+            let image = commands::cached_image(token);
+            if let Some(debug) = _app_handle.app_handle().try_state::<debug_log::DebugState>() {
+                if debug.is_enabled() {
+                    match image.as_ref() {
+                        Some(bytes) => debug.log_info(
+                            "thumbnail.protocol.hit",
+                            serde_json::json!({"bytes": bytes.len(), "head": zip_utils::debug_hex_prefix(bytes, 16)}),
+                        ),
+                        None => debug.log_warn("thumbnail.protocol.miss", serde_json::json!({})),
+                    }
                 }
-                tauri::http::Response::builder()
-                    .header("Content-Type", content_type)
+            }
+            match image {
+                Some(bytes) => tauri::http::Response::builder()
+                    .header("Content-Type", "image/jpeg")
                     .header("Access-Control-Allow-Origin", "*")
                     .header("Cache-Control", "no-store")
-                    .body(data)
-                    .expect("failed to build HTTP response")
-            } else {
-                if let Some(debug_state) = _app_handle
-                    .app_handle()
-                    .try_state::<debug_log::DebugState>()
-                {
-                    debug_state.log_warn(
-                        "thumbnail.protocol.miss",
-                        json!({
-                            "uri": request.uri().to_string(),
-                            "path": path,
-                            "file_path": file_path.to_string_lossy(),
-                        }),
-                    );
-                }
-                tauri::http::Response::builder()
+                    .body(bytes)
+                    .unwrap(),
+                None => tauri::http::Response::builder()
                     .status(404)
                     .body(Vec::new())
-                    .expect("failed to build HTTP 404 response")
+                    .unwrap(),
             }
         })
         .setup(|app| {
@@ -87,13 +75,34 @@ fn main() {
                 .app_data_dir()
                 .expect("failed to get app data dir");
 
-            let pool = tauri::async_runtime::block_on(async {
-                db::init_db(&app_data_dir).await.expect("failed to init db")
+            let store = storage::Store::open(app_data_dir.clone())?;
+            let (sender, receiver) = std::sync::mpsc::channel();
+            store.lock()?.fingerprint_queue = Some(sender);
+            if let Err(e) = store.recover_moves(Some(app.handle())) {
+                log::warn!("待同步標籤未完成：{e:#}");
+            }
+            app.manage(store);
+            platform::install(app.handle());
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                while let Ok(first) = receiver.recv() {
+                    let mut work = std::collections::BTreeSet::from([first]);
+                    work.extend(receiver.try_iter());
+                    for dir in work {
+                        if let Err(error) =
+                            commands::fingerprint_dir(&handle.state::<storage::Store>(), &dir)
+                        {
+                            log::warn!("檔案指紋未更新：{error:#}");
+                            if let Some(debug) = handle.try_state::<debug_log::DebugState>() {
+                                debug.log_error(
+                                    "fingerprint.failed",
+                                    serde_json::json!({"reason": error.to_string()}),
+                                );
+                            }
+                        }
+                    }
+                }
             });
-
-            app.manage(pool);
-            app.manage(scanner::ScanCancelState::default());
-
             let log_path = app_data_dir.join("debug.log");
             let settings_path = app_data_dir.join("debug_settings.json");
             let initial_enabled = debug_log::load_initial_enabled(&settings_path);
@@ -106,7 +115,36 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            // Items (new primary API)
+            policy::folder_mode,
+            policy::list_folder_modes,
+            policy::set_folder_mode,
+            platform::new_window,
+            platform::open_settings,
+            platform::startup,
+            platform::watch_folders,
+            platform::search_directory,
+            platform::cancel_search,
+            platform::set_visibility,
+            shell::disk_space,
+            shell::quick_folders,
+            shell::native_image,
+            shell::native_menu,
+            shell::write_clipboard,
+            shell::read_clipboard,
+            shell::properties,
+            commands::get_tag_groups,
+            commands::change_tag_group,
+            commands::apply_tags_by_path,
+            commands::delete_tags_global,
+            commands::transfer_files,
+            commands::tag_sync_status,
+            commands::retry_tag_sync,
+            commands::transfer_control,
+            commands::trash_items,
+            commands::create_folder,
+            commands::undo_action,
+            commands::redo_action,
+            commands::undo_state,
             commands::get_items,
             commands::get_directory_items,
             commands::get_item,
@@ -121,58 +159,37 @@ fn main() {
             commands::get_archive_image_base64_by_path,
             commands::set_item_cover,
             commands::get_cover_base64,
-            // Scan
-            commands::scan_directory,
-            commands::incremental_scan,
-            commands::sync_sources,
             commands::cancel_scan,
-            // Tags
+            commands::rebuild_index,
+            commands::index_status,
+            commands::list_drives,
+            commands::legacy_tag_map,
             commands::get_tags,
             commands::get_tag_counts,
             commands::create_tag,
             commands::delete_tag,
             commands::delete_empty_tags,
             commands::rename_tag,
-            commands::set_tag_color,
             commands::merge_tags,
             commands::search_tags,
-            // Tag rules & scan wizard
-            commands::get_tag_rules,
-            commands::save_tag_rules,
             commands::test_tag_rules,
-            commands::preview_tag_scan,
-            commands::apply_tag_scan,
             commands::apply_rules_to_item,
             commands::sync_renamed_item_tags,
-            commands::get_folder_rule_presets,
             commands::get_folder_rule_preset,
-            commands::set_folder_rule_preset,
-            commands::clear_folder_rule_preset,
-            // Sources
-            commands::get_sources,
-            commands::add_source,
-            commands::remove_source,
-            // Item-level mutations
+            commands::folder_rule_settings,
+            commands::preview_folder_rules,
+            commands::apply_folder_rules,
             commands::set_item_category,
-            commands::set_item_display_name,
             commands::set_item_note,
             commands::trash_item,
-            commands::untrack_item,
-            // Item types
             commands::get_item_types,
             commands::create_item_type,
             commands::update_item_type,
             commands::delete_item_type,
-            // Duplicate detection
-            commands::get_duplicate_groups,
-            commands::compute_fingerprints,
-            commands::trash_verified_duplicates,
-            // File system
-            commands::intake_new_items,
-            commands::index_local_fingerprints,
             commands::confirm_external_move,
             commands::accept_external_modification,
-            commands::quick_import_item,
+            commands::remove_missing,
+            commands::dismiss_move,
             commands::record_item_open,
             commands::open_file,
             commands::open_in_explorer,
@@ -181,13 +198,21 @@ fn main() {
             commands::get_image_base64_by_path,
             commands::get_zip_cover_by_path,
             commands::ensure_thumb_cache,
-            // Debug mode
             commands::get_debug_mode,
             commands::set_debug_mode,
             commands::get_debug_log_path,
             commands::open_debug_log,
             commands::clear_debug_log,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            match event {
+                tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } => {
+                    platform::explorer_closed(app, &label);
+                }
+                tauri::RunEvent::Exit => commands::clear_undo(&app.state::<storage::Store>()),
+                _ => {}
+            }
+        });
 }

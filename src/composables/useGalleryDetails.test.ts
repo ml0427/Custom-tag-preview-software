@@ -17,7 +17,7 @@ function setup(existing = true) {
     previewTab: ref<'info' | 'edit'>('edit'),
     isPreviewOpen: ref(false),
     selectItem: selection.handleFileItemClick,
-    importItem: vi.fn<(path: string) => Promise<Item>>().mockResolvedValue(dbItem),
+    readItem: vi.fn<(path: string) => Promise<Item>>().mockResolvedValue(dbItem),
     reloadItems: vi.fn().mockResolvedValue(undefined),
     onError: vi.fn(),
   };
@@ -34,20 +34,20 @@ describe('gallery item details', () => {
     expect(selection.selectedItem.value).toEqual(dbItem);
     expect(options.previewTab.value).toBe('info');
     expect(options.isPreviewOpen.value).toBe(true);
-    expect(options.importItem).not.toHaveBeenCalled();
+    expect(options.readItem).not.toHaveBeenCalled();
   });
 
-  it('imports the exact untracked path before refreshing details', async () => {
+  it('loads the exact path before refreshing details', async () => {
     const { openDetails, options } = setup(false);
     await openDetails(first);
-    expect(options.importItem).toHaveBeenCalledWith(first.path);
+    expect(options.readItem).toHaveBeenCalledWith(first.path);
     expect(options.reloadItems).toHaveBeenCalledOnce();
   });
 
-  it('does not restore an old selection or reopen a panel after import finishes', async () => {
+  it('does not restore an old selection or reopen a panel after reading finishes', async () => {
     const { openDetails, options, selection } = setup(false);
     let resolve!: (item: Item) => void;
-    options.importItem.mockReturnValue(new Promise<Item>(done => { resolve = done; }));
+    options.readItem.mockReturnValue(new Promise<Item>(done => { resolve = done; }));
     const pending = openDetails(first);
     selection.handleFileItemClick(second);
     options.isPreviewOpen.value = false;
@@ -60,7 +60,7 @@ describe('gallery item details', () => {
   it('reports an import failure instead of rejecting the UI event', async () => {
     const { openDetails, options } = setup(false);
     const error = new Error('import failed');
-    options.importItem.mockRejectedValue(error);
+    options.readItem.mockRejectedValue(error);
     await expect(openDetails(first)).resolves.toBeUndefined();
     expect(options.onError).toHaveBeenCalledWith(error);
     expect(options.reloadItems).not.toHaveBeenCalled();

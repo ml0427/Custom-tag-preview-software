@@ -11,7 +11,7 @@ export function useCategoryManage() {
     const isNew = ref(false);
     const saving = ref(false);
 
-    const form = ref<{ name: string; icon: string; displayName: string; color: string; example: string; extensions: string[]; tagRules: Array<{ matchType: string; pattern: string; tagName: string }> }>({
+    const form = ref<{ name: string; icon: string; displayName: string; color: string; example: string; extensions: string[]; tagRules: Array<{ name?: string; groupId?: number | null; matchType: string; pattern: string; tagName: string }> }>({
         name: '', icon: '📁', displayName: '', color: '', example: '', extensions: [], tagRules: [],
     });
     const extInput = ref('');
@@ -28,7 +28,7 @@ export function useCategoryManage() {
             name: t.name, icon: t.icon, displayName: t.displayName, color: t.color ?? '',
             example: t.example ?? '',
             extensions: [...t.extensions],
-            tagRules: (t.tagRules ?? []).map(r => ({ matchType: r.matchType, pattern: r.pattern, tagName: r.tagName })),
+            tagRules: (t.tagRules ?? []).map(r => ({ ...r })),
         };
         extInput.value = '';
     };
@@ -78,7 +78,7 @@ export function useCategoryManage() {
                 color: form.value.color || null,
                 example: form.value.example,
                 extensions: form.value.extensions,
-                tagRules: form.value.tagRules.map(r => ({ name: '', matchType: r.matchType, pattern: r.pattern, tagName: r.tagName })),
+                tagRules: form.value.tagRules.map(r => ({ ...r, name: r.name ?? '' })),
             };
             if (isNew.value) {
                 const created = await api.createItemType(input);
@@ -87,7 +87,7 @@ export function useCategoryManage() {
                 const t = itemTypes.value.find(x => x.id === created.id);
                 if (t) selectType(t);
                 if (form.value.extensions.length > 0) {
-                    showToast('已儲存。請重新掃描來源資料夾，讓新副檔名生效。', 'success');
+                    showToast('已儲存。新檔會套用最新限制，既有檔案可在資料夾規則重新套用。', 'success');
                 } else {
                     showToast('已儲存', 'success');
                 }
@@ -98,7 +98,7 @@ export function useCategoryManage() {
                 const t = itemTypes.value.find(x => x.id === updated.id);
                 if (t) selectType(t);
                 if (extChanged) {
-                    showToast('已儲存。副檔名已變更，請重新掃描來源資料夾讓更動生效。', 'success');
+                    showToast('已儲存。新檔會套用最新限制，既有檔案可在資料夾規則重新套用。', 'success');
                 } else {
                     showToast('已儲存', 'success');
                 }
@@ -117,7 +117,7 @@ export function useCategoryManage() {
         saving.value = true;
         try {
             const warning = t.isBuiltin ? '這是內建規則集，刪除後不會自動恢復。' : '';
-            if (!await confirmDialog(`確定刪除「${t.displayName}」規則集？\n${warning}這會一併刪除其中的規則，並解除資料夾預設綁定。檔案與已套用的標籤都會保留。`)) return false;
+            if (!await confirmDialog(`確定刪除「${t.displayName}」規則集？\n${warning}使用此規則的資料夾將停止套用，請重新指定。原有標籤保留。`)) return false;
             await api.deleteItemType(t.id);
             invalidate();
             await load(true);

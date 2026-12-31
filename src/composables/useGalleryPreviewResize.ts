@@ -1,13 +1,8 @@
 import { onBeforeUnmount, ref } from 'vue';
 
 export function useGalleryPreviewResize() {
-  const isPreviewOpen = ref(false);
   const previewWidth = ref(300);
   const isResizing = ref(false);
-
-  const togglePreview = () => {
-    isPreviewOpen.value = !isPreviewOpen.value;
-  };
 
   const handleMouseMove = (e: MouseEvent) => {
     if (!isResizing.value) return;
@@ -34,10 +29,8 @@ export function useGalleryPreviewResize() {
   };
 
   return {
-    isPreviewOpen,
     previewWidth,
     isResizing,
-    togglePreview,
     startResizing,
     stopResizing,
   };

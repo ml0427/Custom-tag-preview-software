@@ -10,11 +10,6 @@ vi.mock('../api', async importOriginal => {
     ...actual,
     api: {
       listDirFiles: vi.fn(),
-      indexLocalFingerprints: vi.fn().mockResolvedValue(undefined),
-      getItemByPath: vi.fn(),
-      getFolderRulePreset: vi.fn(),
-      getItemTypes: vi.fn(),
-      intakeNewItems: vi.fn(),
       getItems: vi.fn(),
       getDirectoryItems: vi.fn(),
     },
@@ -93,8 +88,6 @@ describe('useGalleryData', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
-    apiMock.getItemTypes.mockResolvedValue([]);
-    apiMock.intakeNewItems.mockResolvedValue({ imported: [], matches: [] });
   });
 
   it('does not query the entire catalog before the startup source is known', async () => {
@@ -113,42 +106,22 @@ describe('useGalleryData', () => {
     expect(gallery.externalChangesReady.value).toBe(true);
   });
 
-  it('imports only new paths while keeping edits, missing files and moves pending', async () => {
+  it('lists plain files while keeping edits, missing files and moves pending', async () => {
     const moved = file('renamed.zip', 20, '2026-05-21 09:00');
     const fresh = file('new.zip', 15, '2026-05-21 09:00');
     const changed = { ...file('book.zip', 100, '2026-05-21 23:00'), modifiedSeconds: item({}).fileModifiedAt! + 1 };
     const old = item({ id: 2, path: 'C:/Library/old.zip', fileSize: 20 });
     const missing = item({ id: 3, path: 'C:/Library/gone.zip' });
-    const imported = item({ id: 4, path: fresh.path, fileSize: 15 });
+    const added = item({ id: 4, path: fresh.path, fileSize: 15, fileModifiedAt: null });
     apiMock.listDirFiles.mockResolvedValueOnce([moved, fresh, changed]);
-    apiMock.getDirectoryItems.mockResolvedValueOnce(directory([old, missing, item({})]));
-    apiMock.intakeNewItems.mockResolvedValueOnce({ imported: [imported], matches: [
-      { path: moved.path, originals: [{ id: old.id, path: old.path, verified: true }] },
-    ] });
+    apiMock.getDirectoryItems.mockResolvedValueOnce(directory([
+      old, missing, item({}), added, item({ id: 5, path: moved.path, originals: [{ id: old.id, path: old.path, verified: true }] }),
+    ]));
     const gallery = useGalleryData(() => 'C:/Library', () => null, () => '', () => 'name', () => 'asc');
     await gallery.loadAll();
     await vi.waitFor(() => expect(gallery.externalChangesReady.value).toBe(true));
-    expect(apiMock.intakeNewItems).toHaveBeenCalledWith([moved.path, fresh.path], []);
-    expect(gallery.itemsData.value.map(i => i.id)).toEqual([2, 3, 1, 4]);
+    expect(gallery.itemsData.value.map(i => i.id)).toEqual([2, 3, 1, 4, 5]);
     expect(gallery.externalChanges.value.map(c => c.kind)).toEqual(['relocated', 'modified', 'missing']);
-    expect(apiMock.indexLocalFingerprints).toHaveBeenCalledWith([4]);
-  });
-
-  it('limits automatic tagging to the assigned preset and its extensions', async () => {
-    const rules = [{ name: 'books', matchType: 'contains', pattern: 'book', tagName: 'read' }];
-    apiMock.getItemTypes.mockResolvedValueOnce([{ id: 5, name: 'library', icon: '', displayName: 'Library',
-      isBuiltin: false, color: null, example: '', tagRules: rules, extensions: ['zip'] }]);
-    apiMock.getItemByPath.mockResolvedValueOnce(item({ itemType: 'folder', path: 'C:/Library' }));
-    apiMock.getFolderRulePreset.mockResolvedValueOnce({ folderItemId: 1, presetTypeId: 5,
-      presetName: 'library', presetDisplayName: 'Library', presetIcon: '',
-      applyToFiles: false, applyToSubfolders: false, fileExtensions: [] });
-    apiMock.listDirFiles.mockResolvedValueOnce([file('book.ZIP', 2, ''), file('book.txt', 3, '')]);
-    apiMock.getDirectoryItems.mockResolvedValueOnce(directory([]));
-    const gallery = useGalleryData(() => 'C:/Library', () => null, () => '', () => 'name', () => 'asc');
-    await gallery.loadAll();
-    await vi.waitFor(() => expect(gallery.externalChangesReady.value).toBe(true));
-    expect(apiMock.intakeNewItems).toHaveBeenCalledWith(['C:/Library/book.ZIP'], rules);
-    expect(apiMock.intakeNewItems).toHaveBeenCalledWith(['C:/Library/book.txt'], []);
   });
 
   it('loads filesystem and database items, then sorts the visible list', async () => {
@@ -182,7 +155,7 @@ describe('useGalleryData', () => {
         path: 'C:/Library/tagged.zip',
         name: 'tagged',
         fileSize: 30,
-        tags: [{ id: 7, name: 'tagged', color: null }],
+        tags: [{ id: 7, name: 'tagged' }],
       }),
     ]));
 
@@ -234,7 +207,7 @@ describe('useGalleryData', () => {
     apiMock.getDirectoryItems.mockResolvedValueOnce(directory([
       item({ path: 'C:/Library/first.zip', name: 'first', fileSize: 20 }),
       item({ id: 2, path: 'C:/Library/later.zip', name: 'later', fileSize: 30,
-        tags: [{ id: 9, name: 'later-tag', color: null }] }),
+        tags: [{ id: 9, name: 'later-tag' }] }),
     ]));
     const gallery = useGalleryData(() => 'C:/Library', () => null, () => '', () => 'name', () => 'asc');
     await gallery.loadAll();
@@ -306,7 +279,7 @@ describe('useGalleryData', () => {
         path: 'C:/Library/night.zip',
         name: 'night',
         fileModifiedAt: Math.floor(new Date(2026, 4, 21, 23, 0).getTime() / 1000),
-        tags: [{ id: 7, name: 'tagged', color: null }],
+        tags: [{ id: 7, name: 'tagged' }],
       }),
     ]));
 
@@ -322,6 +295,19 @@ describe('useGalleryData', () => {
     await nextTick();
 
     expect(gallery.filteredFileItems.value[0].modifiedTime).toBe('2026-05-21 23:00');
+  });
+
+  it('keeps a directory browsable while reporting deduplicated metadata warnings across pages', async () => {
+    apiMock.listDirFiles.mockResolvedValueOnce([file('book.zip', 100, '2026-05-21 23:00')]);
+    apiMock.getDirectoryItems
+      .mockResolvedValueOnce({ ...directory([item({})], 1), warnings: ['read only'] })
+      .mockResolvedValueOnce({ ...directory([]), warnings: ['read only', 'invalid metadata'] });
+    const gallery = useGalleryData(() => 'C:/Library', () => null, () => '', () => 'name', () => 'asc');
+    await gallery.loadAll();
+    await vi.waitFor(() => expect(gallery.externalChangesReady.value).toBe(true));
+    expect(gallery.directoryWarnings.value).toEqual(['read only', 'invalid metadata']);
+    expect(gallery.filteredFileItems.value).toHaveLength(1);
+    expect(gallery.loadError.value).toBeNull();
   });
 
   it('advances direct-child pages by ID without querying unrelated subdirectories', async () => {
@@ -537,7 +523,7 @@ describe('useGalleryData', () => {
         path: 'C:/Library/placeholder.zip',
         name: 'archived-name',
         note: 'needle in note',
-        tags: [{ id: 8, name: 'topic-tag', color: null }],
+        tags: [{ id: 8, name: 'topic-tag' }],
       })]));
 
     const gallery = useGalleryData(

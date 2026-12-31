@@ -1,308 +1,468 @@
-use crate::{db, scanner, thumbnail_cache};
+use crate::{
+    models::{FileItem, Original},
+    storage::*,
+};
 use anyhow::{ensure, Context, Result};
-use serde::Serialize;
-use sqlx::{QueryBuilder, Sqlite, SqlitePool};
-use std::{collections::HashMap, fs, path::Path, time::UNIX_EPOCH};
-use tauri::{AppHandle, Manager, State};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
+use tauri::State;
 
-#[derive(Serialize)]
-pub struct Original {
-    id: i64,
-    path: String,
-    verified: bool,
-}
-
-#[derive(Serialize)]
-pub struct ExternalMatch {
-    pub(super) path: String,
-    originals: Vec<Original>,
-}
-
-pub(super) async fn has_original(path: &str, pool: &SqlitePool) -> Result<bool, String> {
-    find_matches(vec![path.to_owned()], pool)
-        .await
-        .map(|hits| !hits.is_empty())
-        .map_err(|e| e.to_string())
-}
-
-fn stamp(path: &str) -> Result<(i64, std::time::SystemTime)> {
-    let meta = fs::metadata(path)?;
-    ensure!(meta.is_file(), "不是一般檔案：{path}");
-    Ok((meta.len() as i64, meta.modified()?))
-}
-
-fn fingerprint(path: &str) -> Result<String> {
-    scanner::compute_file_fingerprint(Path::new(path))
-        .with_context(|| format!("檔案無法讀取或仍在寫入，請稍後重試：{path}"))
-}
-
-// Bound the SQL parameters and avoid probing unrelated paths or hashing
-// entire libraries. A candidate must be absent; a copy isn't a move.
-pub(super) async fn find_matches(
-    paths: Vec<String>,
-    pool: &SqlitePool,
-) -> Result<Vec<ExternalMatch>> {
-    let by_size = tauri::async_runtime::spawn_blocking(move || -> Result<_> {
-        let mut sizes = HashMap::<i64, Vec<String>>::new();
-        for path in paths {
-            sizes.entry(stamp(&path)?.0).or_default().push(path);
+fn local(m: &fs::Metadata, p: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if m.file_attributes() & (0x1000 | 0x40000 | 0x400000 | 0x400) != 0
+            || p.to_string_lossy().starts_with(r"\\")
+        {
+            return false;
         }
-        Ok(sizes)
-    })
-    .await??;
-
-    let mut rows = Vec::new();
-    for sizes in by_size.keys().copied().collect::<Vec<_>>().chunks(400) {
-        let mut q = QueryBuilder::<Sqlite>::new(
-            "SELECT id, path, file_size, fingerprint FROM items WHERE item_type='file' AND file_size IN (",
-        );
-        let mut list = q.separated(", ");
-        for size in sizes {
-            list.push_bind(*size);
-        }
-        q.push(") ORDER BY id");
-        rows.extend(
-            q.build_query_as::<(i64, String, i64, Option<String>)>()
-                .fetch_all(pool)
-                .await?,
-        );
     }
+    m.is_file()
+}
+pub(super) fn hash(p: &Path) -> Option<String> {
+    let meta = fs::metadata(p).ok()?;
+    if !local(&meta, p) {
+        return None;
+    }
+    let mut h = Sha256::new();
+    let mut file = fs::File::open(p).ok()?;
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    let after = fs::metadata(p).ok()?;
+    if after.len() != meta.len() || after.modified().ok() != meta.modified().ok() {
+        return None;
+    }
+    Some(format!("sha256:{:x}", h.finalize()))
+}
 
-    tauri::async_runtime::spawn_blocking(move || -> Result<_> {
-        let mut missing = HashMap::<_, Vec<_>>::new();
-        for (id, path, size, fp) in rows {
-            if !Path::new(&path).try_exists()? {
-                missing.entry(size).or_default().push((id, path, fp));
+// Hash outside the library lock. Recheck the file and the current record before saving.
+pub(crate) fn fingerprint_dir(store: &Store, dir: &Path) -> Result<()> {
+    if !store.settled()?.policy.managed(dir) {
+        return Ok(());
+    }
+    let entries = read_folder(dir)?.files;
+    let mut hashes = Vec::new();
+    for (name, e) in entries {
+        if e.fingerprint.is_some() || !e.meaningful() {
+            continue;
+        }
+        let p = dir.join(&name);
+        if fs::metadata(&p).is_ok_and(|m| e.size == Some(m.len() as i64) && e.mtime == modified(&m))
+        {
+            if let Some(fp) = hash(&p) {
+                hashes.push((name, e, fp));
             }
         }
-        let mut matches = Vec::new();
-        for (size, paths) in by_size {
-            let Some(options) = missing.get(&size) else {
+    }
+    if hashes.is_empty() {
+        return Ok(());
+    }
+    let mut lib = store.settled()?;
+    // The mode can change while the queue hashes a large file.
+    if !lib.policy.managed(dir) {
+        return Ok(());
+    }
+    let mut m = lib.read(dir)?;
+    let mut changed = false;
+    for (name, before, fp) in hashes {
+        if let Some(e) = m.files.get_mut(&name) {
+            if e == &before
+                && fs::metadata(dir.join(&name))
+                    .is_ok_and(|m| e.size == Some(m.len() as i64) && e.mtime == modified(&m))
+            {
+                e.fingerprint = Some(fp);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        lib.commit(dir, m)?;
+        lib.flush()?;
+    }
+    Ok(())
+}
+// Copy just same-size candidate records. Checking remote paths and reading large
+// files must never hold Store's mutex. The live index is checked again below.
+pub(super) struct Candidates(HashMap<u64, Vec<(PathBuf, Option<String>)>>);
+pub(super) struct Matches(HashMap<String, Vec<(PathBuf, Option<String>)>>);
+pub(super) fn candidates(
+    lib: &Library,
+    dir: &Path,
+    files: &[FileItem],
+    m: &Metadata,
+) -> Candidates {
+    if !lib.policy.writable(dir) {
+        return Candidates(HashMap::new());
+    }
+    let sizes: HashSet<_> = files
+        .iter()
+        .filter(|f| !f.is_dir && !m.files.contains_key(&f.name))
+        .filter_map(|f| f.file_size)
+        .collect();
+    let mut sources = HashMap::<_, Vec<_>>::new();
+    if !sizes.is_empty() {
+        let current = key(dir);
+        for r in lib.rows.values().filter(|r| !r.folder) {
+            if let Some(size) = r.entry.size.map(|v| v as u64) {
+                if sizes.contains(&size)
+                    && key(r.owner()) != current
+                    && lib.policy.writable(r.owner())
+                {
+                    sources
+                        .entry(size)
+                        .or_default()
+                        .push((r.path.clone(), r.entry.fingerprint.clone()));
+                }
+            }
+        }
+        // Include local records not yet ingested into the global index.
+        for (name, e) in &m.files {
+            if let Some(size) = e.size.map(|v| v as u64) {
+                if sizes.contains(&size) {
+                    sources
+                        .entry(size)
+                        .or_default()
+                        .push((dir.join(name), e.fingerprint.clone()));
+                }
+            }
+        }
+    }
+    Candidates(sources)
+}
+
+impl Candidates {
+    pub(super) fn probe(mut self, files: &[FileItem], m: &Metadata) -> Matches {
+        for entries in self.0.values_mut() {
+            entries.retain(|(p, _)| {
+                matches!(p.try_exists(), Ok(false)) && p.parent().is_some_and(Path::is_dir)
+            });
+        }
+        let mut matched = HashMap::new();
+        for f in files {
+            if f.is_dir || m.files.contains_key(&f.name) {
+                continue;
+            }
+            let Some(old) = f.file_size.and_then(|size| self.0.get(&size)) else {
                 continue;
             };
-            for path in paths {
-                let mut originals = Vec::new();
-                let mut hash = None;
-                for (id, old_path, old_fp) in options {
-                    if let Some(expected) = old_fp {
-                        if hash.is_none() {
-                            hash = Some(fingerprint(&path)?);
-                        }
-                        if hash.as_ref() != Some(expected) {
-                            continue;
-                        }
+            let mut actual = None;
+            let options: Vec<_> = old
+                .iter()
+                .filter(|(_, fp)| match fp {
+                    Some(expected) => {
+                        actual
+                            .get_or_insert_with(|| hash(Path::new(&f.path)))
+                            .as_ref()
+                            == Some(expected)
                     }
-                    originals.push(Original {
-                        id: *id,
-                        path: old_path.clone(),
-                        verified: old_fp.is_some(),
-                    });
-                }
-                if !originals.is_empty() {
-                    matches.push(ExternalMatch { path, originals });
-                }
+                    None => true,
+                })
+                .cloned()
+                .collect();
+            if !options.is_empty() {
+                matched.insert(f.name.clone(), options);
             }
         }
-        Ok(matches)
-    })
-    .await?
+        Matches(matched)
+    }
 }
 
+impl Matches {
+    pub(super) fn resolve(
+        mut self,
+        lib: &mut Library,
+        files: &[FileItem],
+        m: &Metadata,
+    ) -> HashMap<String, Vec<Original>> {
+        let mut result = HashMap::new();
+        for f in files {
+            let Some(entries) = self.0.remove(&f.name) else {
+                continue;
+            };
+            if !Path::new(&f.path)
+                .parent()
+                .is_some_and(|dir| lib.policy.writable(dir))
+                || m.files.contains_key(&f.name)
+                || lib.dismissed.contains(&key(Path::new(&f.path)))
+            {
+                continue;
+            }
+            let mut options = Vec::new();
+            for (path, fp) in entries {
+                let Some(row) = lib.rows.get(&key(&path)) else {
+                    continue;
+                };
+                if row.folder
+                    || !lib.policy.writable(row.owner())
+                    || row.entry.size.map(|s| s as u64) != f.file_size
+                    || row.entry.fingerprint != fp
+                {
+                    continue;
+                }
+                options.push(Original {
+                    id: lib.register(&path),
+                    path: path.to_string_lossy().into_owned(),
+                    verified: fp.is_some(),
+                });
+            }
+            if !options.is_empty() {
+                result.insert(f.name.clone(), options);
+            }
+        }
+        result
+    }
+}
+pub(super) fn forget(lib: &mut Library, p: &Path) -> Result<()> {
+    ensure!(!p.try_exists()?, "原位置仍存在");
+    let dir = p.parent().context("無效路徑")?;
+    ensure!(dir.is_dir(), "原目錄離線，請稍後再試");
+    let name = file_name(p)?;
+    let mut m = lib.read(dir)?;
+    // An ordinary untagged file may still be trashed in a browse-only
+    // directory. Never remove an existing record or its index association.
+    if m.files.contains_key(&name) || m.evaluated.contains(&name) || lib.rows.contains_key(&key(p))
+    {
+        lib.policy.require_write(dir)?;
+    }
+    let changed = m.files.remove(&name).is_some() | m.evaluated.remove(&name);
+    if changed {
+        lib.commit(dir, m)?;
+    }
+    Ok(())
+}
+pub(super) fn relocate_history(lib: &mut Library, old: &Path, new: &Path) -> Result<()> {
+    let from = key(old);
+    let to = key(new);
+    if from == to {
+        return Ok(());
+    }
+    let mut history = BTreeMap::new();
+    for (k, n) in &lib.history {
+        let path = if within(k, &from) {
+            format!("{}{}", to, &k[from.len()..])
+        } else {
+            k.clone()
+        };
+        *history.entry(path).or_insert(0) += n;
+    }
+    if history != lib.history {
+        atomic_json(&lib.root.join("history.json"), &history)?;
+        lib.history = history;
+    }
+    Ok(())
+}
+struct CheckedFile {
+    meta: fs::Metadata,
+    fingerprint: Option<String>,
+}
+impl CheckedFile {
+    fn read(p: &Path) -> Result<Self> {
+        let meta = fs::metadata(p)?;
+        ensure!(meta.is_file(), "檔案不存在");
+        Ok(Self {
+            meta,
+            fingerprint: hash(p),
+        })
+    }
+    fn verify(self, p: &Path) -> Result<(fs::Metadata, Option<String>)> {
+        let now = fs::metadata(p)?;
+        ensure!(
+            now.is_file()
+                && now.len() == self.meta.len()
+                && now.modified()? == self.meta.modified()?,
+            "檔案已變更，請重新核對"
+        );
+        Ok((now, self.fingerprint))
+    }
+}
+#[cfg(test)]
+pub(super) fn confirm(lib: &mut Library, id: i64, target: &Path) -> Result<()> {
+    confirm_checked(lib, id, target, CheckedFile::read(target)?)
+}
+fn require_relocation(lib: &Library, id: i64, target: &Path) -> Result<PathBuf> {
+    let old = lib.path(id)?;
+    lib.policy
+        .require_write(old.parent().context("原路徑無效")?)?;
+    lib.policy
+        .require_write(target.parent().context("新路徑無效")?)?;
+    Ok(old)
+}
+
+fn confirm_checked(lib: &mut Library, id: i64, target: &Path, checked: CheckedFile) -> Result<()> {
+    // Validate both sides before writing either side, even if policy changed
+    // while the file was being checked outside the store lock.
+    let old = require_relocation(lib, id, target)?;
+    let dir = old.parent().context("原路徑無效")?;
+    let new_dir = target.parent().context("新路徑無效")?;
+    ensure!(dir.is_dir() && !old.try_exists()?, "原位置仍存在或目錄離線");
+    let mut source = lib.read(dir)?;
+    let old_name = file_name(&old)?;
+    let name = file_name(target)?;
+    let mut e = source.files.remove(&old_name).context("找不到原始紀錄")?;
+    let (meta, fp) = checked.verify(target)?;
+    ensure!(
+        meta.is_file() && e.size == Some(meta.len() as i64),
+        "檔案大小已改變"
+    );
+    ensure!(
+        e.fingerprint.is_none() || e.fingerprint == fp,
+        "指紋不同，請重新核對"
+    );
+    e.fingerprint = fp;
+    e.stamp(&meta);
+    let was_evaluated = source.evaluated.remove(&old_name);
+    let evaluate = was_evaluated || super::folder_rule_presets::effective(lib, new_dir)?.is_some();
+    let place = |m: &mut Metadata| -> Result<()> {
+        ensure!(
+            m.files.get(&name).map_or(true, |v| v == &e),
+            "目的地已有不同紀錄，請手動核對"
+        );
+        m.files.insert(name.clone(), e.clone());
+        if evaluate {
+            m.evaluated.insert(name.clone());
+        }
+        Ok(())
+    };
+    if key(dir) == key(new_dir) {
+        place(&mut source)?;
+        lib.commit(dir, source)?;
+    } else {
+        let mut dest = lib.read(new_dir)?;
+        place(&mut dest)?;
+        lib.commit(new_dir, dest)?;
+        ensure!(
+            lib.read(new_dir)?.files.get(&name) == Some(&e),
+            "新位置尚未驗證，原紀錄保留"
+        );
+        lib.commit(dir, source)
+            .context("目的地已儲存，原紀錄未能清理")?;
+    }
+    relocate_history(lib, &old, target)?;
+    Ok(())
+}
 #[tauri::command]
 pub async fn confirm_external_move(
     id: i64,
     path: String,
-    pool: State<'_, SqlitePool>,
-    app: AppHandle,
+    store: State<'_, Store>,
 ) -> Result<(), String> {
-    accept(
-        &pool,
-        Some(id),
-        path,
-        &app.path()
-            .app_data_dir()
-            .map_err(|e| e.to_string())?
-            .join("thumb_cache"),
-    )
-    .await
-    .map_err(|e| e.to_string())
+    let target = PathBuf::from(path);
+    {
+        let lib = store.lock().map_err(|e| e.to_string())?;
+        require_relocation(&lib, id, &target).map_err(|e| e.to_string())?;
+    }
+    let (target, file) = check_file(target).await?;
+    store.run(|l| confirm_checked(l, id, &target, file))
 }
-
+async fn check_file(path: PathBuf) -> Result<(PathBuf, CheckedFile), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        CheckedFile::read(&path)
+            .map(|f| (path, f))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 #[tauri::command]
 pub async fn accept_external_modification(
     path: String,
-    pool: State<'_, SqlitePool>,
-    app: AppHandle,
+    store: State<'_, Store>,
 ) -> Result<(), String> {
-    accept(
-        &pool,
-        None,
-        path,
-        &app.path()
-            .app_data_dir()
-            .map_err(|e| e.to_string())?
-            .join("thumb_cache"),
-    )
-    .await
-    .map_err(|e| e.to_string())
-}
-
-// Both operations keep the original item id. Recheck the filesystem after
-// the dialog, and guard the single write against competing scans/imports.
-async fn accept(pool: &SqlitePool, move_id: Option<i64>, path: String, cache: &Path) -> Result<()> {
-    let (id, old_path, old_size, old_fp, old_time): (
-        i64,
-        String,
-        Option<i64>,
-        Option<String>,
-        Option<i64>,
-    ) = sqlx::query_as(
-        "SELECT id,path,file_size,fingerprint,file_modified_at FROM items WHERE item_type='file'
-             AND (id=? OR (? IS NULL AND REPLACE(path, '\\', '/')=? COLLATE NOCASE))",
-    )
-    .bind(move_id)
-    .bind(move_id)
-    .bind(db::path_key(&path))
-    .fetch_optional(pool)
-    .await?
-    .context("找不到原檔案紀錄，請重新檢查")?;
-
-    let target = path.clone();
-    let (size, time, hash) = tauri::async_runtime::spawn_blocking(move || -> Result<_> {
-        let (size, modified) = stamp(&target)?;
-        let hash = fingerprint(&target)?;
-        ensure!(
-            stamp(&target)? == (size, modified),
-            "檔案正在變更，請稍後重試"
-        );
-        Ok((
-            size,
-            modified.duration_since(UNIX_EPOCH)?.as_secs() as i64,
-            hash,
-        ))
+    let path = PathBuf::from(path);
+    let parent = path.parent().ok_or("無效路徑")?;
+    store
+        .lock()
+        .map_err(|e| e.to_string())?
+        .policy
+        .require_write(parent)
+        .map_err(|e| e.to_string())?;
+    let (p, checked) = check_file(path).await?;
+    store.run(|lib| {
+        lib.policy.require_write(p.parent().context("無效路徑")?)?;
+        let (meta, fp) = checked.verify(&p)?;
+        lib.edit(&p, |e| {
+            e.stamp(&meta);
+            e.fingerprint = fp
+        })
     })
-    .await??;
-    if move_id.is_some() {
-        ensure!(
-            !Path::new(&old_path).try_exists()?,
-            "原檔案仍存在，請重新檢查"
-        );
-        ensure!(old_size == Some(size), "檔案大小不符，請重新檢查");
-        if let Some(expected) = &old_fp {
-            ensure!(expected == &hash, "檔案內容不符，請重新檢查");
-        }
-    }
-    let name = Path::new(&path)
-        .file_name()
-        .and_then(|v| v.to_str())
-        .context("檔名無效")?;
-    let updated = sqlx::query(
-        "UPDATE items SET path=COALESCE(?,path), name=COALESCE(?,name), file_size=?, file_modified_at=?, fingerprint=?,
-         exists_on_disk=1, missing_since=NULL, last_seen_at=?
-         WHERE id=? AND path=? AND file_size IS ? AND fingerprint IS ? AND file_modified_at IS ?
-         AND NOT EXISTS (SELECT 1 FROM items WHERE id<>? AND REPLACE(path, '\\', '/')=? COLLATE NOCASE)")
-        .bind(move_id.map(|_| &path)).bind(move_id.map(|_| name)).bind(size).bind(time).bind(hash).bind(chrono::Local::now().to_rfc3339())
-        .bind(id).bind(&old_path).bind(old_size).bind(old_fp).bind(old_time)
-        .bind(id).bind(db::path_key(&path))
-        .execute(pool).await?;
-    ensure!(
-        updated.rows_affected() == 1,
-        "紀錄已更新或目標已被追蹤，請重新檢查"
-    );
-
-    let thumb = thumbnail_cache::cache_path(cache, id);
-    let _ = fs::remove_file(thumb.with_extension("version.json"));
-    let _ = fs::remove_file(thumb);
-    Ok(())
+}
+#[tauri::command]
+pub async fn remove_missing(path: String, store: State<'_, Store>) -> Result<(), String> {
+    store.run(|lib| {
+        let p = Path::new(&path);
+        lib.policy.require_write(p.parent().context("無效路徑")?)?;
+        forget(lib, p)?;
+        lib.history.remove(&key(p));
+        lib.save_history()
+    })
+}
+#[tauri::command]
+pub async fn dismiss_move(path: String, store: State<'_, Store>) -> Result<(), String> {
+    store.run(|lib| {
+        lib.dismissed.insert(key(Path::new(&path)));
+        Ok(())
+    })
 }
 
 #[cfg(test)]
-mod tests {
+mod policy_tests {
     use super::*;
-    use tempfile::tempdir;
+    use crate::policy::Mode;
 
-    async fn track(pool: &SqlitePool, path: &str, fp: Option<&str>) -> i64 {
-        db::insert_item(pool, path, "file", "original", Some(3), Some(1), "now", fp)
-            .await
-            .unwrap()
-    }
-
-    #[tokio::test]
-    async fn distinguish_copies_moves_and_unverified_candidates() -> Result<()> {
-        let dir = tempdir()?;
-        let pool = db::init_db(dir.path()).await?;
-        let original = dir.path().join("old.zip");
-        let new = dir.path().join("new.zip").to_string_lossy().into_owned();
-        fs::write(&original, b"abc")?;
-        fs::write(&new, b"abc")?;
-        let hash = fingerprint(&new)?;
-        let id = track(&pool, original.to_str().unwrap(), Some(&hash)).await;
-        assert!(find_matches(vec![new.clone()], &pool).await?.is_empty());
-        fs::remove_file(&original)?;
-        fs::write(&new, b"xyz")?;
-        assert!(find_matches(vec![new.clone()], &pool).await?.is_empty());
-        assert!(accept(&pool, Some(id), new.clone(), dir.path())
-            .await
-            .is_err());
-        fs::write(&new, b"abc")?;
-        let legacy = track(&pool, dir.path().join("legacy.zip").to_str().unwrap(), None).await;
-        let hits = find_matches(vec![new.clone()], &pool).await?;
-        assert_eq!(hits.len(), 1);
-        let options = &hits[0].originals;
-        assert_eq!(options.len(), 2);
-        assert_eq!(options[0].id, id);
-        assert!(options[0].verified);
-        assert_eq!(options[1].id, legacy);
-        assert!(!options[1].verified);
-        fs::write(&original, b"abc")?;
-        assert!(accept(&pool, Some(id), new.clone(), dir.path())
-            .await
-            .is_err());
-        fs::remove_file(&original)?;
-        track(&pool, &new, None).await;
-        assert!(accept(&pool, Some(id), new, dir.path()).await.is_err());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn confirmed_move_and_modification_keep_tags_notes_and_counts() -> Result<()> {
-        let dir = tempdir()?;
-        let pool = db::init_db(dir.path()).await?;
-        let old = dir.path().join("original.zip");
-        let folder = dir.path().join("moved");
-        fs::create_dir(&folder)?;
-        let new = folder.join("renamed.zip").to_string_lossy().into_owned();
-        fs::write(&new, b"abc")?;
-        let hash = fingerprint(&new)?;
-        let id = track(&pool, old.to_str().unwrap(), Some(&hash)).await;
-        let tag = db::create_tag(&pool, "keep").await?;
-        db::add_tag_to_item(&pool, id, tag.id).await?;
-        db::update_item_note(&pool, id, "note").await?;
-        db::increment_item_open_count(&pool, id).await?;
-        db::mark_item_missing(&pool, id, "now").await?;
-        accept(&pool, Some(id), new.clone(), dir.path()).await?;
-        let thumb = thumbnail_cache::cache_path(dir.path(), id);
-        fs::write(&thumb, b"outdated")?;
-        fs::write(&new, b"changed")?;
-        accept(&pool, None, new.clone(), dir.path()).await?;
-        assert!(!thumb.exists());
-        let row: (String, String, i64, String, i64, i64, String, i64) = sqlx::query_as(
-            "SELECT path,name,file_size,note,open_count,exists_on_disk,fingerprint,tag_id
-             FROM items JOIN item_tags ON items.id=item_tags.item_id WHERE items.id=? AND missing_since IS NULL")
-            .bind(id).fetch_one(&pool).await?;
-        assert_eq!(
-            row,
-            (
-                new.clone(),
-                "renamed.zip".into(),
-                7,
-                "note".into(),
-                1,
-                1,
-                fingerprint(&new)?,
-                tag.id
-            )
-        );
+    #[test]
+    fn fingerprint_and_confirm_recheck_mode_without_losing_source() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = Store::open(tmp.path().join("app"))?;
+        let old_dir = tmp.path().join("old");
+        let new_dir = tmp.path().join("new");
+        fs::create_dir(&old_dir)?;
+        fs::create_dir(&new_dir)?;
+        let old = old_dir.join("First.zip");
+        let new = new_dir.join("Second.zip");
+        fs::write(&old, b"actual bytes")?;
+        let mut m = Metadata::default();
+        let e = m.files.entry(file_name(&old)?).or_default();
+        e.tags.push("keep".into());
+        e.stamp(&fs::metadata(&old)?);
+        let doc = ensure_ctp(&old_dir)?.join("metadata.json");
+        atomic_json(&doc, &m)?;
+        let before = fs::read(&doc)?;
+        fingerprint_dir(&store, &old_dir)?;
+        assert_eq!(fs::read(&doc)?, before);
+        store.lock()?.policy.set(&old_dir, Some(Mode::Tags))?;
+        fingerprint_dir(&store, &old_dir)?;
+        assert_eq!(fs::read(&doc)?, before);
+        let mut lib = store.lock()?;
+        lib.ingest(&old_dir, &m)?;
+        let id = lib.register(&old);
+        fs::rename(&old, &new)?;
+        // Destination browse-only: no new file and no source cleanup.
+        assert!(confirm(&mut lib, id, &new).is_err());
+        assert!(!new_dir.join(".ctp").exists());
+        assert_eq!(fs::read(&doc)?, before);
+        lib.policy.set(&new_dir, Some(Mode::Full))?;
+        let checked = CheckedFile::read(&new)?;
+        lib.policy.set(&old_dir, Some(Mode::Browse))?;
+        assert!(confirm_checked(&mut lib, id, &new, checked).is_err());
+        assert!(forget(&mut lib, &old).is_err());
+        assert_eq!(fs::read(&doc)?, before);
+        assert!(!new_dir.join(".ctp").exists());
+        assert!(lib.rows.contains_key(&key(&old)));
+        lib.policy.set(&old_dir, Some(Mode::Tags))?;
+        confirm(&mut lib, id, &new)?;
+        assert_eq!(lib.read(&new_dir)?.files["Second.zip"].tags, vec!["keep"]);
+        assert!(lib.read(&old_dir)?.files.is_empty());
         Ok(())
     }
 }

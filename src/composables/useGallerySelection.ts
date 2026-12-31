@@ -80,6 +80,7 @@ export function useGallerySelection(
     hiddenCount,
     visibleSelection,
     keepVisible,
+    retainSelection,
     clearSelection,
     removeSelectedPath,
     selectPath,

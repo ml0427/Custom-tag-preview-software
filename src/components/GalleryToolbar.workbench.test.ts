@@ -7,13 +7,24 @@ describe('Archive Workbench gallery command bar', () => {
 
   it('groups search and view controls into accessible regions', () => {
     expect(toolbar).toContain('class="gallery-command-bar"');
-    expect(toolbar).toContain('class="view-segment"');
-    expect(toolbar).toContain('aria-label="顯示模式"');
+    expect(toolbar).toContain('aria-haspopup="menu"');
+    expect(toolbar).toContain('aria-label="檢視"');
+    expect(toolbar).toContain('<GalleryOptions');
     expect(toolbar).toContain('<AppIcon');
   });
 
-  it('keeps selection actions inside the workbench command surface', () => {
-    expect(gallery).toContain('class="selection-command-bar"');
+  it('keeps quick tagging in the toolbar and selection counts in the status bar', () => {
+    const header = gallery.slice(gallery.indexOf('<GalleryInfoBar'), gallery.indexOf('class="table-wrapper"'));
+    const status = gallery.slice(gallery.indexOf('class="status-bar"'), gallery.indexOf('class="inspector-resizer"'));
+    expect(header).not.toContain('selectedPaths.length');
+    expect(header).not.toContain('totalSizeLabel');
+    expect(header).toContain('hiddenCount');
+    expect(toolbar).toContain('aria-label="快速貼標"');
+    expect(toolbar).toContain("run('quickTags')");
+    expect(gallery).toContain("action === 'quickTags'");
+    expect(status).not.toContain('快速貼標');
+    expect(status).toContain('已選取 {{ selectedPaths.length }}');
+    expect(status).toContain('@click="clearSelection"');
     expect(gallery).not.toContain('class="batch-action-bar"');
   });
 });

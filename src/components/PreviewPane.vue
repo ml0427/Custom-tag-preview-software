@@ -1,360 +1,102 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
-import { api, type Item, type Tag } from '../api';
-import MediaViewer from './MediaViewer.vue';
-import MetadataPanel from './MetadataPanel.vue';
-import PreviewEditPanel from './PreviewEditPanel.vue';
-import { openFileAndRecord } from '../utils/openTracking';
+import { computed, ref, watch } from 'vue';
+import type { FileItem, Item, Tag } from '../api';
 import AppIcon from './AppIcon.vue';
+import ExplorerInfoPane from './ExplorerInfoPane.vue';
+import PreviewEditPanel from './PreviewEditPanel.vue';
+import QuickTagPane from './QuickTagPane.vue';
 
 const props = defineProps<{
-    item: Item | null;
-    allTags: Tag[];
-    initialTab?: 'info' | 'edit';
+  files: FileItem[];
+  items: Item[];
+  itemByPath: Map<string, Item>;
+  allTags: Tag[];
+  searchOnly: boolean;
+  busy: boolean;
+  hidden: boolean;
+  editing: boolean;
+  quick: boolean;
 }>();
-
 const emit = defineEmits<{
-    (e: 'tagClick', tag: Tag): void
-    (e: 'updated'): void
-    (e: 'tagsChanged'): void
-    (e: 'deleted'): void
-    (e: 'quickTags'): void
-    (e: 'close'): void
+  (e: 'tagClick', tag: Tag): void;
+  (e: 'change', tag: Tag | string, add: boolean): void;
+  (e: 'open', path: string): void;
+  (e: 'edit' | 'updated' | 'tagsChanged' | 'close'): void;
 }>();
 
-const coverUrl = ref('');
-const activeTab = ref<'info' | 'edit'>(props.initialTab ?? 'info');
-const IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'];
-
-const coverLoadToken = ref(0);
-
-const loadCover = async () => {
-    const token = ++coverLoadToken.value;
-    coverUrl.value = '';
-
-    const item = props.item;
-
-    if (item) {
-        if (item.itemType === 'file') {
-            try {
-                const url = await api.getCoverBase64(item.id);
-                if (coverLoadToken.value === token) coverUrl.value = url;
-            } catch {}
-        } else if (item.itemType === 'folder') {
-            try {
-                const files = await api.listDirFiles(item.path);
-                const firstImage = files.find(f =>
-                    !f.isDir && IMAGE_EXTS.includes(f.extension?.toLowerCase() ?? '')
-                );
-                if (firstImage) {
-                    const url = await api.getImageBase64ByPath(firstImage.path);
-                    if (coverLoadToken.value === token) coverUrl.value = url;
-                }
-            } catch {}
-        }
-    }
-};
-
-watch(() => props.item, () => {
-    activeTab.value = props.initialTab ?? 'info';
-    loadCover();
-}, { immediate: true });
-
-watch(() => props.initialTab, (tab) => {
-    activeTab.value = tab ?? 'info';
-});
-
-const formatSize = (bytes: number | null) => {
-    if (!bytes) return '-';
-    if (bytes === 0) return '0 B';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
-};
-
-const formatDate = (unix: number | null) => {
-    if (!unix) return '-';
-    return new Date(unix * 1000).toLocaleString('zh-TW', {
-        year: 'numeric', month: '2-digit', day: '2-digit',
-        hour: '2-digit', minute: '2-digit'
-    });
-};
-
-const openItem = async () => {
-    if (!props.item) return;
-    await openFileAndRecord(props.item.path, api.openFile, api.recordItemOpen);
-    emit('updated');
-};
+const body = ref<HTMLElement>();
+const quickTags = ref<InstanceType<typeof QuickTagPane>>();
+const single = computed(() => props.files.length === 1 ? props.files[0] : undefined);
+const item = computed(() => single.value && props.items.length === 1 ? props.items[0] : undefined);
+const ready = computed(() => !props.hidden && props.files.length > 0 &&
+  props.files.length === props.items.length && !props.files.some(f => f.settling) &&
+  !props.items.some(i => i.existsOnDisk === false));
+const editing = computed(() => props.editing && !!item.value && ready.value);
+const multiple = computed(() => props.files.length > 1);
+watch([() => single.value?.path, editing, multiple], () => body.value?.scrollTo(0, 0), { flush: 'post' });
+defineExpose({ focusTags: () => quickTags.value?.focus() });
 </script>
 
 <template>
-    <div class="preview-pane inspector-panel" :class="{ 'empty': !item }" aria-label="項目 Inspector">
-        <div class="pane-header inspector-identity">
-            <div>
-                <span class="pane-kicker">選取項目</span>
-                <span class="pane-title">項目詳情</span>
-            </div>
-            <button class="pane-close" @click="emit('close')" title="關閉詳情" aria-label="關閉詳情">
-                <AppIcon name="x" :size="15" />
-            </button>
-        </div>
+  <aside class="preview-pane inspector-panel" aria-label="預覽窗格">
+    <header>
+      <h2>預覽</h2>
+      <button v-if="single && !single.isDir && !single.settling && item?.existsOnDisk !== false"
+        type="button" @click="emit('open', single.path)">開啟</button>
+      <button v-if="single && ready" type="button" class="edit" :aria-pressed="editing"
+        @click="emit('edit')">{{ editing ? '完成' : '編輯' }}</button>
+      <button type="button" class="close" title="關閉預覽窗格" aria-label="關閉預覽窗格" @click="emit('close')">
+        <AppIcon name="x" :size="16" />
+      </button>
+    </header>
 
-        <div v-if="item" class="content inspector-content">
-            <div class="pane-tabs inspector-tabs" role="tablist" aria-label="預覽模式">
-                <button
-                  class="pane-tab"
-                  :class="{ active: activeTab === 'info' }"
-                  type="button"
-                  role="tab"
-                  :aria-selected="activeTab === 'info'"
-                  @click="activeTab = 'info'"
-                >
-                  資訊
-                </button>
-                <button
-                  class="pane-tab"
-                  :class="{ active: activeTab === 'edit' }"
-                  type="button"
-                  role="tab"
-                  :aria-selected="activeTab === 'edit'"
-                  @click="activeTab = 'edit'"
-                >
-                  編輯
-                </button>
-            </div>
-
-            <template v-if="activeTab === 'info'">
-                <div class="inspector-scroll">
-                    <div class="inspector-media">
-                        <MediaViewer
-                          :item="item"
-                          :coverUrl="coverUrl"
-                          @click="activeTab = 'edit'"
-                        />
-                    </div>
-                    <MetadataPanel
-                      :title="item.name"
-                      :size="item.itemType === 'file' ? formatSize(item.fileSize) : undefined"
-                      :date="item.itemType === 'file' ? formatDate(item.fileModifiedAt) : undefined"
-                      :tags="item.tags"
-                      :note="item.note"
-                      @tagClick="emit('tagClick', $event)"
-                    />
-                </div>
-            </template>
-
-            <PreviewEditPanel
-              v-else
-              :item="item"
-              :allTags="allTags"
-              @updated="emit('updated')"
-              @tagsChanged="emit('tagsChanged')"
-              @deleted="emit('deleted')"
-            />
-
-            <div class="pane-footer inspector-actions">
-                <button class="footer-btn" @click="emit('quickTags')">
-                  <AppIcon name="tag" :size="14" /> 快速貼標
-                </button>
-                <button v-if="item.itemType === 'file'" class="footer-btn btn-open" @click="openItem">
-                    <AppIcon name="play" :size="14" /> 開啟
-                </button>
-            </div>
-        </div>
-
-        <div v-else class="empty-state">
-            <span class="empty-icon"><AppIcon name="panel-right" :size="26" /></span>
-            <span class="pane-kicker">尚未選取項目</span>
-            <p>選取一個項目，在這裡查看內容、資料與標籤。</p>
-        </div>
+    <div v-if="!files.length" class="empty">
+      <AppIcon name="panel-right" :size="32" />
+      <p>{{ hidden ? '選取的項目目前未顯示' : '選取檔案或資料夾以預覽' }}</p>
     </div>
+    <div v-else ref="body" class="body">
+      <ExplorerInfoPane :files="files" :itemByPath="itemByPath" :searchOnly="searchOnly"
+        :editing="editing" @tagClick="emit('tagClick', $event)" />
+      <PreviewEditPanel v-if="editing && item" :key="item.path" :item="item" :allTags="allTags"
+        @updated="emit('updated')" @tagsChanged="emit('tagsChanged')" />
+      <QuickTagPane v-else-if="(multiple || quick) && ready" ref="quickTags"
+        :tags="allTags" :items="items" :total="files.length" :busy="busy"
+        @change="(tag, add) => emit('change', tag, add)" />
+      <p v-else-if="hidden" class="notice">請先取消未顯示的選取項目。</p>
+      <p v-else-if="!ready && multiple" class="notice">部分項目尚未就緒，暫時無法批次貼標。</p>
+    </div>
+  </aside>
 </template>
 
 <style scoped>
 .preview-pane {
-    width: 100%;
-    height: 100%;
-    background: var(--surface-panel);
-    border-left: 1px solid var(--line-default);
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  color: var(--content-primary);
+  background: var(--surface-panel);
+  font-size: clamp(13px, .86rem, 19px);
 }
-
-.pane-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    min-height: 62px;
-    padding: 12px 18px;
-    border-bottom: 1px solid var(--line-default);
-    flex-shrink: 0;
+header { display: flex; align-items: center; padding: 8px 10px 8px 16px; gap: 4px; border-bottom: 1px solid var(--line-subtle); }
+h2 { font-size: 1em; font-weight: 600; margin: 0 auto 0 0; }
+button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  font: inherit;
+  border-radius: var(--radius-sm);
+  padding: 0 8px;
+  min-height: 30px;
+  border: 0;
+  color: inherit;
+  background: transparent;
 }
-
-.pane-title {
-    display: block;
-    margin-top: 4px;
-    color: var(--content-primary);
-    font-family: var(--font-jp);
-    font-size: 1rem;
-    font-weight: 600;
-}
-
-.pane-kicker {
-    display: block;
-    font-family: var(--font-jp);
-    font-size: 0.72rem;
-    font-weight: 500;
-    letter-spacing: 0;
-    color: var(--content-muted);
-}
-
-.pane-close {
-    background: transparent;
-    border: none;
-    color: var(--text-tertiary);
-    width: 30px;
-    height: 30px;
-    display: grid;
-    place-items: center;
-    cursor: pointer;
-    padding: 0;
-    border-radius: 4px;
-    line-height: 1;
-    transition: color 0.15s, background 0.15s;
-}
-.pane-close:hover { color: var(--text-primary); background: var(--bg-overlay-soft); }
-
-.empty-state {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    padding: 28px;
-    color: var(--content-muted);
-    text-align: center;
-}
-.empty-icon {
-    width: 52px;
-    height: 52px;
-    margin-bottom: 7px;
-    display: grid;
-    place-items: center;
-    color: var(--accent);
-    background: var(--accent-bg-subtle);
-    border: 1px solid var(--accent-border);
-    border-radius: var(--radius-lg);
-}
-
-.empty-state p {
-    max-width: 250px;
-    font-size: 0.76rem;
-    line-height: 1.6;
-}
-
-.content {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-}
-
-.inspector-scroll {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-}
-
-.inspector-media {
-    padding: 16px 18px 0;
-}
-
-.pane-tabs {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 4px;
-    padding: 12px 18px 0;
-    flex-shrink: 0;
-}
-
-.pane-tab {
-    min-width: 0;
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-secondary);
-    padding: 7px 8px;
-    font-size: max(13px, 0.82rem);
-    cursor: pointer;
-    transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
-}
-
-.pane-tab:hover {
-    background: var(--bg-overlay-soft);
-    color: var(--text-primary);
-}
-
-.pane-tab.active {
-    border-color: var(--accent);
-    background: var(--accent-bg-subtle);
-    color: var(--accent);
-}
-
-.pane-footer {
-    display: flex;
-    gap: 8px;
-    padding: 12px 18px;
-    border-top: 1px solid var(--line-default);
-    flex-shrink: 0;
-}
-
-.footer-btn {
-    flex: 1;
-    padding: 8px 10px;
-    font-family: var(--font-jp);
-    font-size: 0.76rem;
-    border-radius: var(--radius-sm);
-    cursor: pointer;
-    transition: all var(--transition-fast);
-    background: transparent;
-    border: 1px solid var(--border-default);
-    color: var(--text-secondary);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-}
-
-.footer-btn:hover {
-    border-color: var(--accent);
-    color: var(--accent);
-    background: var(--accent-bg-subtle);
-}
-
-.btn-edit {
-    border-color: var(--accent);
-    color: var(--accent);
-    background: var(--accent-bg-subtle);
-}
-
-.btn-edit:hover {
-    background: var(--accent-bg-strong);
-}
-
-.btn-open {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--bg-app);
-    font-weight: 600;
-}
-
-.btn-open:hover {
-    background: var(--accent-hover);
-    border-color: var(--accent-hover);
-    color: var(--bg-app);
-}
-
+button:hover { background: var(--surface-hover); }
+button:focus-visible { outline: 2px solid var(--accent); }
+.edit { color: var(--accent); }
+.edit[aria-pressed="true"] { background: var(--accent-bg-subtle); }
+.body { flex: 1; overflow: auto; min-height: 0; overflow-wrap: anywhere; }
+.empty { flex: 1; display: grid; justify-items: center; align-content: center; gap: 12px; text-align: center; }
+.empty, .notice { padding: 16px; color: var(--content-secondary); }
 </style>

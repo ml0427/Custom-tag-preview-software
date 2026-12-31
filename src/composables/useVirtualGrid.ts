@@ -1,3 +1,4 @@
+import type { View } from '../utils/explorer';
 import type { Density } from './useGalleryViewState';
 import { computed, onMounted, onUnmounted, ref, type Ref } from 'vue';
 
@@ -12,31 +13,38 @@ export interface VirtualGridRange {
 }
 
 export interface VirtualGridOptions {
-  gap?: number;
   overscanRows?: number;
   coverSize?: () => number;
-  infoHeight?: () => number;
+  density?: () => Density;
+  layout?: () => View['layout'];
   paddingInline?: number;
 }
 
-/** Height reserved below the 3:4 cover for the compact card metadata. */
-export const DEFAULT_GRID_INFO_HEIGHT = 74;
-
-export const gridInfoHeight = (mode: Density) =>
-  mode === 'cover' ? 0 : mode === 'organize' ? 120 : DEFAULT_GRID_INFO_HEIGHT;
-
-export function getEvenColumnCount(width: number, target = 150, gap = 14): number {
-  if (!Number.isFinite(width) || width < 1 || !Number.isFinite(target) || target < 1) return 2;
-  return Math.min(24, Math.max(2, 2 * Math.floor((width + gap) / (2 * (target + gap)))));
+// Each cell includes its own padding so all spacers use the exact rendered pitch.
+export function getGridMetrics(
+  width: number,
+  layout: View['layout'],
+  coverSize: number,
+  density: Density = 'standard',
+) {
+  const available = Number.isFinite(width) && width > 0 ? Math.floor(width) : 1;
+  const rows = (icon: number, pitch: number, target?: number) => {
+    const columns = target ? Math.max(1, Math.floor(available / target)) : 1;
+    return { columns, icon, pitch, track: 'minmax(0, 1fr)' };
+  };
+  switch (layout) {
+    case 'small': return rows(18, 28, 200);
+    case 'list': return rows(16, 24);
+    case 'tiles': return rows(48, 72, 260);
+    case 'content': return rows(48, 76);
+  }
+  const fallback = layout === 'extraLarge' ? 200 : layout === 'medium' ? 72 : 120;
+  const icon = Number.isFinite(coverSize) && coverSize > 0 ? Math.round(coverSize) : fallback;
+  const target = Math.max(98, icon + 20);
+  const columns = Math.max(1, Math.floor(available / target));
+  const info = density === 'cover' ? 0 : density === 'organize' ? 106 : 42;
+  return { columns, icon, pitch: icon + info + 12, track: 'min(100%, ' + target + 'px)' };
 }
-
-export const getEstimatedRowHeight = (
-  containerWidth: number, columnCount: number, gap = 14, infoHeight = DEFAULT_GRID_INFO_HEIGHT,
-): number => {
-  if (containerWidth <= 0) return 220;
-  const cardWidth = Math.max(1, (containerWidth - gap * (columnCount - 1)) / columnCount);
-  return Math.ceil(cardWidth * 4 / 3 + infoHeight + gap);
-};
 
 export const getVirtualGridRange = (
   itemCount: number,
@@ -47,7 +55,7 @@ export const getVirtualGridRange = (
   overscanRows = 2,
 ): VirtualGridRange => {
   const safeCount = Math.max(0, Math.floor(itemCount));
-  const safeColumns = Math.max(2, Math.floor(columnCount));
+  const safeColumns = Math.max(1, Math.floor(columnCount));
   const safeRowHeight = Math.max(1, rowHeight);
   const totalRows = Math.ceil(safeCount / safeColumns);
   const safeScrollTop = Number.isFinite(scrollTop) && scrollTop > 0 ? scrollTop : 0;
@@ -85,17 +93,15 @@ export function useVirtualGrid<T>(
   containerRef: Ref<HTMLElement | null>,
   options: VirtualGridOptions = {},
 ) {
-  const gap = options.gap ?? 14;
   const overscanRows = options.overscanRows ?? 2;
   const containerWidth = ref(0);
   const viewportHeight = ref(0);
   const scrollTop = ref(0);
-  const columnCount = computed(() => getEvenColumnCount(containerWidth.value, options.coverSize?.(), gap));
-  // Cards have a fixed aspect ratio and fixed metadata area. Observing the row
-  // itself would feed its old CSS height back into the new density calculation.
-  const rowHeight = computed(() => getEstimatedRowHeight(
-    containerWidth.value, columnCount.value, gap, options.infoHeight?.(),
+  const metrics = computed(() => getGridMetrics(
+    containerWidth.value, options.layout?.(), options.coverSize?.() ?? 0, options.density?.(),
   ));
+  const columnCount = computed(() => metrics.value.columns);
+  const rowHeight = computed(() => metrics.value.pitch);
   const range = computed(() => getVirtualGridRange(
     items.value.length,
     columnCount.value,
@@ -134,6 +140,7 @@ export function useVirtualGrid<T>(
   });
 
   return {
+    metrics,
     columnCount,
     rowHeight,
     viewportHeight,

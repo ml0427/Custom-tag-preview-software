@@ -27,7 +27,7 @@ describe('quick tags', () => {
   });
 
   it('persists pins across panels and deduplicates recent tags', () => {
-    const storage = new Map([['gallery:pinned-tags', '[1,2]'], ['gallery:recent-tags', 'invalid']]);
+    const storage = new Map([['ctp:v2:gallery:pinned-tags', '[1,2]'], ['ctp:v2:gallery:recent-tags', 'invalid']]);
     vi.stubGlobal('localStorage', { getItem: (k: string) => storage.get(k), setItem: (k: string, v: string) => storage.set(k, v) });
     const shortcuts = useTagShortcuts();
     shortcuts.togglePin(1);
@@ -35,7 +35,7 @@ describe('quick tags', () => {
     for (let i = 1; i <= 12; i++) shortcuts.rememberTag(i);
     shortcuts.rememberTag(7);
     expect(useTagShortcuts().pinned.value).toEqual([3, 2]);
-    expect(storage.get('gallery:pinned-tags')).toBe('[3,2]');
-    expect(JSON.parse(storage.get('gallery:recent-tags')!)).toEqual([7, 12, 11, 10, 9, 8, 6, 5, 4, 3]);
+    expect(storage.get('ctp:v2:gallery:pinned-tags')).toBe('[3,2]');
+    expect(JSON.parse(storage.get('ctp:v2:gallery:recent-tags')!)).toEqual([7, 12, 11, 10, 9, 8, 6, 5, 4, 3]);
   });
 });

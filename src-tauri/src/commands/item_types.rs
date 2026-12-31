@@ -1,313 +1,157 @@
-use crate::db;
-use crate::models::{ItemType, ItemTypeInput};
-use sqlx::{Row, SqlitePool};
+use crate::{
+    models::{ItemType, ItemTypeInput, TagRuleInput},
+    storage::{Library, Rules, Store},
+};
+use anyhow::{ensure, Result};
+use std::hash::{BuildHasher, RandomState};
 use tauri::State;
 
-// ── Item Type management ──────────────────────────────────────────────────────
-
-async fn fetch_type_extensions(pool: &SqlitePool, type_id: i64) -> Result<Vec<String>, String> {
-    sqlx::query_scalar::<_, String>(
-        "SELECT extension FROM type_extensions WHERE type_id = ? ORDER BY extension ASC",
-    )
-    .bind(type_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| e.to_string())
+fn next_id(types: &[ItemType]) -> i64 {
+    // Mobile presets must not silently bind to the same ordinal on another machine.
+    loop {
+        let id = (RandomState::new().hash_one("folder-rule") & ((1 << 52) - 1)) as i64;
+        if id > 0 && !types.iter().any(|t| t.id == id) {
+            return id;
+        }
+    }
 }
 
-async fn fetch_category_tag_rules(
-    pool: &SqlitePool,
-    category_name: &str,
-) -> Result<Vec<crate::models::TagRuleInput>, String> {
-    let rows = sqlx::query(
-        "SELECT match_type, pattern, tag_name FROM category_tag_rules WHERE category_name = ? ORDER BY id ASC"
-    )
-    .bind(category_name)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| e.to_string())?;
-
-    Ok(rows
-        .iter()
-        .map(|r| crate::models::TagRuleInput {
-            name: String::new(),
-            match_type: r.get("match_type"),
-            pattern: r.get("pattern"),
-            tag_name: r.get("tag_name"),
-        })
-        .collect())
+pub fn default_rules() -> Rules {
+    let mut types = vec![ItemType {
+        id: next_id(&[]),
+        name: "default".into(),
+        icon: "📁".into(),
+        display_name: "一般資料夾".into(),
+        color: None,
+        example: String::new(),
+        is_builtin: true,
+        extensions: Vec::new(),
+        tag_rules: Vec::new(),
+    }];
+    types.push(ItemType {
+        id: next_id(&types),
+        name: "comic".into(),
+        icon: "📚".into(),
+        display_name: "漫畫".into(),
+        color: None,
+        example: "[作者、系列] 作品.zip".into(),
+        is_builtin: true,
+        extensions: ["zip", "rar", "7z", "cbz", "cbr"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+        tag_rules: vec![TagRuleInput {
+            group_id: None,
+            name: "檔名前方括號".into(),
+            match_type: "regex_capture".into(),
+            pattern: r"^\s*[\[【](.*?)[\]】]".into(),
+            tag_name: String::new(),
+        }],
+    });
+    Rules {
+        types,
+        legacy: Vec::new(),
+    }
 }
 
-async fn save_category_tag_rules(
-    pool: &SqlitePool,
-    category_name: &str,
-    rules: &[crate::models::TagRuleInput],
-) -> Result<(), String> {
-    sqlx::query("DELETE FROM category_tag_rules WHERE category_name = ?")
-        .bind(category_name)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
-    for rule in rules {
-        sqlx::query(
-            "INSERT INTO category_tag_rules (category_name, match_type, pattern, tag_name) VALUES (?, ?, ?, ?)"
-        )
-        .bind(category_name)
-        .bind(&rule.match_type)
-        .bind(&rule.pattern)
-        .bind(&rule.tag_name)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+#[tauri::command]
+pub async fn get_item_types(store: State<'_, Store>) -> Result<Vec<ItemType>, String> {
+    Ok(store.lock().map_err(|e| e.to_string())?.rules.types.clone())
+}
+
+fn persist(lib: &mut Library, types: Vec<ItemType>) -> Result<()> {
+    let old = std::mem::replace(&mut lib.rules.types, types);
+    if let Err(e) = lib.save_rules() {
+        lib.rules.types = old;
+        return Err(e);
     }
     Ok(())
 }
 
-#[tauri::command]
-pub async fn get_item_types(pool: State<'_, SqlitePool>) -> Result<Vec<ItemType>, String> {
-    let rows = sqlx::query(
-        "SELECT id, name, icon, display_name, color, COALESCE(example,'') AS example, is_builtin FROM item_types ORDER BY id ASC",
-    )
-    .fetch_all(&*pool)
-    .await
-    .map_err(|e| e.to_string())?;
-
-    let mut types = Vec::new();
-    for row in rows {
-        let id: i64 = row.get("id");
-        let name: String = row.get("name");
-        let is_builtin_int: i64 = row.get("is_builtin");
-        let extensions = fetch_type_extensions(&pool, id).await?;
-        let tag_rules = fetch_category_tag_rules(&pool, &name).await?;
-        types.push(ItemType {
-            id,
-            name,
-            icon: row.get("icon"),
-            display_name: row.get("display_name"),
-            color: row.get("color"),
-            example: row.get("example"),
-            is_builtin: is_builtin_int != 0,
-            extensions,
-            tag_rules,
-        });
+fn save(lib: &mut Library, id: Option<i64>, input: ItemTypeInput) -> Result<ItemType> {
+    let mut types = lib.rules.types.clone();
+    let existing = match id {
+        Some(id) => Some(
+            types
+                .iter()
+                .find(|t| t.id == id)
+                .ok_or_else(|| anyhow::anyhow!("找不到規則集"))?,
+        ),
+        None => None,
+    };
+    if let Some(old) = existing {
+        ensure!(old.name == input.name, "不可變更規則集識別名稱");
+    } else {
+        ensure!(
+            !input.name.is_empty()
+                && input
+                    .name
+                    .bytes()
+                    .all(|v| v.is_ascii_lowercase() || v.is_ascii_digit() || v == b'_'),
+            "規則集識別名稱無效"
+        );
     }
-    Ok(types)
-}
-
-#[tauri::command]
-pub async fn create_item_type(
-    input: ItemTypeInput,
-    pool: State<'_, SqlitePool>,
-) -> Result<ItemType, String> {
-    let id = sqlx::query(
-        "INSERT INTO item_types (name, icon, display_name, color, example) VALUES (?, ?, ?, ?, ?)",
-    )
-    .bind(&input.name)
-    .bind(&input.icon)
-    .bind(&input.display_name)
-    .bind(&input.color)
-    .bind(&input.example)
-    .execute(&*pool)
-    .await
-    .map_err(|e| e.to_string())?
-    .last_insert_rowid();
-
-    for ext in &input.extensions {
-        sqlx::query("INSERT OR IGNORE INTO type_extensions (type_id, extension) VALUES (?, ?)")
-            .bind(id)
-            .bind(ext.to_lowercase())
-            .execute(&*pool)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-
-    save_category_tag_rules(&pool, &input.name, &input.tag_rules).await?;
-
-    Ok(ItemType {
-        id,
+    ensure!(!input.display_name.trim().is_empty(), "請填寫顯示名稱");
+    ensure!(
+        !types
+            .iter()
+            .any(|t| Some(t.id) != id && t.name == input.name),
+        "規則集識別名稱重複"
+    );
+    super::rules::compile(&input.tag_rules)?;
+    let mut extensions: Vec<_> = input
+        .extensions
+        .iter()
+        .map(|s| s.trim().trim_start_matches('.').to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    extensions.sort();
+    extensions.dedup();
+    let item = ItemType {
+        id: id.unwrap_or_else(|| next_id(&types)),
         name: input.name,
         icon: input.icon,
         display_name: input.display_name,
         color: input.color,
         example: input.example,
-        is_builtin: false,
-        extensions: input.extensions.iter().map(|e| e.to_lowercase()).collect(),
+        is_builtin: existing.is_some_and(|t| t.is_builtin),
+        extensions,
         tag_rules: input.tag_rules,
-    })
+    };
+    if let Some(old) = types.iter_mut().find(|t| t.id == item.id) {
+        *old = item.clone()
+    } else {
+        types.push(item.clone())
+    }
+    persist(lib, types)?;
+    Ok(item)
+}
+
+#[tauri::command]
+pub async fn create_item_type(
+    input: ItemTypeInput,
+    store: State<'_, Store>,
+) -> Result<ItemType, String> {
+    store.run(|lib| save(lib, None, input))
 }
 
 #[tauri::command]
 pub async fn update_item_type(
     id: i64,
     input: ItemTypeInput,
-    pool: State<'_, SqlitePool>,
+    store: State<'_, Store>,
 ) -> Result<ItemType, String> {
-    let row = sqlx::query("SELECT name, is_builtin FROM item_types WHERE id = ?")
-        .bind(id)
-        .fetch_optional(&*pool)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "找不到指定類型".to_string())?;
-
-    let existing_name: String = row.get("name");
-    let is_builtin_int: i64 = row.get("is_builtin");
-
-    if is_builtin_int != 0 && input.name != existing_name {
-        return Err("內建類型的識別名稱不可修改".to_string());
-    }
-
-    sqlx::query(
-        "UPDATE item_types SET name = ?, icon = ?, display_name = ?, color = ?, example = ? WHERE id = ?",
-    )
-    .bind(&input.name)
-    .bind(&input.icon)
-    .bind(&input.display_name)
-    .bind(&input.color)
-    .bind(&input.example)
-    .bind(id)
-    .execute(&*pool)
-    .await
-    .map_err(|e| e.to_string())?;
-
-    sqlx::query("DELETE FROM type_extensions WHERE type_id = ?")
-        .bind(id)
-        .execute(&*pool)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    for ext in &input.extensions {
-        sqlx::query("INSERT OR IGNORE INTO type_extensions (type_id, extension) VALUES (?, ?)")
-            .bind(id)
-            .bind(ext.to_lowercase())
-            .execute(&*pool)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-
-    save_category_tag_rules(&pool, &input.name, &input.tag_rules).await?;
-
-    Ok(ItemType {
-        id,
-        name: input.name,
-        icon: input.icon,
-        display_name: input.display_name,
-        color: input.color,
-        example: input.example,
-        is_builtin: is_builtin_int != 0,
-        extensions: input.extensions.iter().map(|e| e.to_lowercase()).collect(),
-        tag_rules: input.tag_rules,
-    })
+    store.run(|lib| save(lib, Some(id), input))
 }
 
 #[tauri::command]
-pub async fn delete_item_type(id: i64, pool: State<'_, SqlitePool>) -> Result<(), String> {
-    delete_rule_set(&pool, id).await
-}
-
-async fn delete_rule_set(pool: &SqlitePool, id: i64) -> Result<(), String> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(|e| e.to_string())?;
-    let type_name: String = sqlx::query_scalar("SELECT name FROM item_types WHERE id = ?")
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "找不到指定規則集".to_string())?;
-
-    sqlx::query("DELETE FROM folder_rule_presets WHERE preset_type_id = ?")
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    db::reset_items_category_to_default(&mut *tx, &type_name)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    sqlx::query("DELETE FROM item_types WHERE id = ?")
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    tx.commit().await.map_err(|e| e.to_string())
-}
-
-#[cfg(test)]
-mod deletion_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn deleting_builtins_preserves_tags_and_survives_reopening() {
-        let dir = tempfile::tempdir().unwrap();
-        let pool = db::init_db(dir.path()).await.unwrap();
-        sqlx::raw_sql(
-            "INSERT INTO items(id, path, name, category) VALUES (1, 'test', 'test', 'comic');
-             INSERT INTO tags(id, name) VALUES (1, 'keep');
-             INSERT INTO item_tags(item_id, tag_id) VALUES (1, 1);
-             INSERT INTO folder_rule_presets(folder_item_id, preset_type_id)
-               SELECT 1, id FROM item_types WHERE name = 'comic';
-             INSERT INTO category_tag_rules(category_name, pattern) VALUES ('comic', 'test');",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        for name in ["comic", "default"] {
-            let id = sqlx::query_scalar("SELECT id FROM item_types WHERE name = ?")
-                .bind(name)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-            delete_rule_set(&pool, id).await.unwrap();
+pub async fn delete_item_type(id: i64, store: State<'_, Store>) -> Result<(), String> {
+    store.run(|lib| {
+        let mut types = lib.rules.types.clone();
+        types.retain(|t| t.id != id);
+        if types.len() == lib.rules.types.len() {
+            anyhow::bail!("找不到指定的規則集");
         }
-        pool.close().await;
-        let pool = db::init_db(dir.path()).await.unwrap();
-        for table in ["item_types", "folder_rule_presets", "category_tag_rules", "type_extensions"] {
-            let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-            assert_eq!(count, 0, "{table}");
-        }
-        let kept: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM items i JOIN item_tags it ON it.item_id = i.id
-             JOIN tags t ON t.id = it.tag_id WHERE i.category = 'default' AND t.name = 'keep'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(kept, 1);
-        pool.close().await;
-    }
-
-    #[tokio::test]
-    async fn failed_delete_rolls_back_preset_and_category() {
-        let dir = tempfile::tempdir().unwrap();
-        let pool = db::init_db(dir.path()).await.unwrap();
-        sqlx::raw_sql(
-            "INSERT INTO items(id, path, name, category) VALUES (1, 'test', 'test', 'comic');
-             INSERT INTO folder_rule_presets(folder_item_id, preset_type_id)
-               SELECT 1, id FROM item_types WHERE name = 'comic';
-             CREATE TRIGGER reject_delete BEFORE DELETE ON item_types
-               BEGIN SELECT RAISE(ABORT, 'reject'); END;",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        let id = sqlx::query_scalar("SELECT id FROM item_types WHERE name = 'comic'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert!(delete_rule_set(&pool, id).await.unwrap_err().contains("reject"));
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM folder_rule_presets p JOIN items i ON i.id = p.folder_item_id
-             WHERE i.category = 'comic' AND p.preset_type_id = ?",
-        )
-        .bind(id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(count, 1);
-        pool.close().await;
-    }
+        persist(lib, types)
+    })
 }

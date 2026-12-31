@@ -1,3 +1,4 @@
+import { nativeImage } from '../platform';
 import { ref } from 'vue';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { api, type Item, type FileItem } from '../api';
@@ -32,44 +33,22 @@ export function useThumbnailLoader() {
     console.debug(`[thumbnail.${event}]`, payload);
   };
 
-  const buildThumbCacheUrl = (dbItem: Item): string => {
-    const cacheVersionParts = [
-      dbItem.coverCachePath ?? '',
-      dbItem.fileModifiedAt ?? '',
-      dbItem.path,
-    ];
-    if (dbItem.fingerprint) cacheVersionParts.push(dbItem.fingerprint);
-    const cacheVersion = encodeURIComponent(cacheVersionParts.join('|'));
-    return `${convertFileSrc(`${dbItem.id}.jpg`, 'comic-cache')}?v=${cacheVersion}`;
+  const buildThumbCacheUrl = (token: string): string => {
+    if (token.startsWith('data:image/')) return token;
+    if (!/^[0-9a-f]{64}$/i.test(token)) throw new Error('縮圖識別碼無效');
+    return convertFileSrc(token, 'comic-cache');
   };
 
-  const loadThumbUrl = async (item: FileItem, itemByPath: Map<string, Item>): Promise<string> => {
+  const cachedThumb = async (item: FileItem, itemByPath: Map<string, Item>): Promise<string> => {
     if (item.isDir) return '';
     const dbItem = getDbItem(item, itemByPath);
 
-    if (!dbItem?.id) {
-      console.warn(
-        '[useThumbnailLoader] 找不到 DB 記錄，fallback 到路徑載入：',
-        item.path,
-        'itemByPath 數量:', itemByPath.size,
-      );
-    }
-
     if (dbItem?.id) {
-      logThumbDebug('load.dbItem', {
-        id: dbItem.id,
-        itemPath: item.path,
-        dbPath: dbItem.path,
-        name: item.name,
-        coverCachePath: dbItem.coverCachePath,
-      });
       const ext = item.extension?.toLowerCase() ?? '';
       const canUseThumbCache = IMAGE_EXTS.has(ext) || ARCHIVE_EXTS.has(ext);
       if (dbItem.coverCachePath || canUseThumbCache) {
         try {
-          await api.ensureThumbCache(dbItem.id);
-          const url = buildThumbCacheUrl(dbItem);
-          logThumbDebug('load.cacheUrl', { id: dbItem.id, url });
+          const url = buildThumbCacheUrl(await api.ensureThumbCache(dbItem.id));
           return url;
         } catch (error) {
           logThumbDebug('load.cacheFallback', { id: dbItem.id, error });
@@ -82,16 +61,29 @@ export function useThumbnailLoader() {
       });
     }
 
-    // 非 DB item（剛發現、尚未掃描）
+    // 當層項目仍在分頁讀取時，可直接按路徑預覽。
     const ext = item.extension?.toLowerCase() ?? '';
     if (ARCHIVE_EXTS.has(ext)) return await api.getZipCoverByPath(item.path).catch(() => '');
     if (IMAGE_EXTS.has(ext)) return await api.getImageBase64ByPath(item.path).catch(() => '');
     return '';
   };
 
+  const loadThumbUrl = async (item: FileItem, itemByPath: Map<string, Item>, size?: number, search = false) => {
+    if (search || item.settling) return '';
+    const record = getDbItem(item, itemByPath);
+    const useNative = !record?.coverCachePath && (record?.managed === false || (!record && !!size));
+    const cached = useNative ? '' : await cachedThumb(item, itemByPath).catch(() => '');
+    if (cached || !size) return cached;
+    const url = await nativeImage(item.path,size,false).catch(() => '');
+    return url || await nativeImage(item.path,size,true).catch(() => '');
+  };
+
   const loadThumbFallbackUrl = async (item: FileItem, itemByPath: Map<string, Item>): Promise<string> => {
     if (item.isDir) return '';
     const dbItem = getDbItem(item, itemByPath);
+    if (dbItem?.managed === false && !dbItem.coverCachePath) {
+      return nativeImage(item.path, 48, true).catch(() => '');
+    }
     if (dbItem?.id) {
       return await api.getCoverBase64(dbItem.id).catch(error => {
         logThumbDebug('fallback.base64Error', { id: dbItem.id, path: item.path, error });
@@ -157,7 +149,7 @@ export function useThumbnailLoader() {
   const getItemType = (item: FileItem, itemByPath: Map<string, Item>): string => {
     const dbItem = getDbItem(item, itemByPath);
     if (item.isDir) {
-      return dbItem ? '已追蹤資料夾' : '資料夾';
+      return '資料夾';
     }
     if (hasUserCategory(dbItem)) {
       return getTypeConfig(dbItem!.category).displayName;

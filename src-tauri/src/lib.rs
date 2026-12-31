@@ -8,7 +8,6 @@ pub fn run() {
             .clear_targets()
             .target(tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout))
             .level(log::LevelFilter::Info)
-            .level_for("sqlx", log::LevelFilter::Warn)
             .build(),
         )?;
       }

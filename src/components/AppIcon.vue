@@ -2,6 +2,7 @@
 import { defineComponent, type PropType } from 'vue';
 
 export type AppIconName =
+  | 'home' | 'copy' | 'cut' | 'paste' | 'rename' | 'new' | 'sort'
   | 'archive'
   | 'folder'
   | 'tag'
@@ -60,7 +61,14 @@ export default defineComponent({
     stroke-linejoin="round"
     aria-hidden="true"
   >
-    <template v-if="name === 'shuffle'">
+    <path v-if="name === 'home'" d="M3 10l9-8 9 8v11h-6v-7H9v7H3z" />
+    <path v-else-if="name === 'copy'" d="M8 4h12v12H8zM5 8H3v13h12v-2"/>
+    <path v-else-if="name === 'cut'" d="M9 16 18 3M15 16 6 3M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/>
+    <path v-else-if="name === 'paste'" d="M8 5H5v16h14V5h-3M8 3h8v4H8z"/>
+    <path v-else-if="name === 'rename'" d="M7 6H2v12h5m6 0h9V6h-9M8 2h4m-2 0v20m-2 0h4"/>
+    <path v-else-if="name === 'new'" d="M12 3a9 9 0 1 0 .1 0M12 8v8m-4-4h8"/>
+    <path v-else-if="name === 'sort'" d="M7 3v18m-4-4 4 4 4-4m6 4V3m-4 4 4-4 4 4"/>
+    <template v-else-if="name === 'shuffle'">
       <path d="M3 6h3c5 0 7 12 12 12h3m-4-4 4 4-4 4M3 18h3c2 0 3-2 4-3.5M14 9c1-2 2-3 4-3h3m-4-4 4 4-4 4" />
     </template>
     <template v-else-if="name === 'adjust'">

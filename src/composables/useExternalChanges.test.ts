@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { effectScope } from 'vue';
-import { api, type FileItem, type FolderRulePreset, type Item, type ItemType, type DirectoryPage, type TagRuleInput } from '../api';
+import { api, type FileItem, type Item, type DirectoryPage } from '../api';
 import { computeExternalChanges, useExternalChanges } from './useExternalChanges';
 import { relocationLabel } from './externalDiff';
 
@@ -13,16 +13,8 @@ vi.mock('../api', async importOriginal => {
     api: {
       listDirFiles: vi.fn(),
       getDirectoryItems: vi.fn(),
-      getItemByPath: vi.fn(),
-      quickImportItem: vi.fn(),
-      setItemCategory: vi.fn(),
-      getItemTypes: vi.fn(),
-      getFolderRulePreset: vi.fn(),
-      applyRulesToItem: vi.fn(),
-      untrackItem: vi.fn(),
-      incrementalScan: vi.fn(),
-      indexLocalFingerprints: vi.fn(),
-      intakeNewItems: vi.fn(),
+      removeMissing: vi.fn(),
+      dismissMove: vi.fn(),
       confirmExternalMove: vi.fn(),
       acceptExternalModification: vi.fn(),
     },
@@ -72,58 +64,13 @@ const page = (content: Item[], nextAfterId: number | null = null): DirectoryPage
   content, nextAfterId,
 });
 
-const tagRules: TagRuleInput[] = [
-  {
-    name: 'comic-name',
-    matchType: 'contains',
-    pattern: 'new',
-    tagName: '漫畫',
-  },
-];
-
-const itemType = (overrides: Partial<ItemType>): ItemType => ({
-  id: 7,
-  name: 'comic',
-  icon: 'C',
-  displayName: '漫畫',
-  color: null,
-  example: 'book.zip',
-  isBuiltin: false,
-  extensions: ['zip'],
-  tagRules,
-  ...overrides,
-});
-
-const folderPreset = (overrides: Partial<FolderRulePreset>): FolderRulePreset => ({
-  folderItemId: 10,
-  presetTypeId: 7,
-  presetName: 'comic',
-  presetDisplayName: '漫畫',
-  presetIcon: 'C',
-  applyToSubfolders: false,
-  applyToFiles: false,
-  fileExtensions: [],
-  ...overrides,
-});
-
 describe('computeExternalChanges', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it('detects untracked filesystem entries', () => {
-    const changes = computeExternalChanges('C:/Library', [
-      fileItem({ path: 'C:/Library/new.zip', name: 'new.zip' }),
-    ], []);
-
-    expect(changes).toMatchObject([
-      {
-        kind: 'untracked',
-        path: 'C:/Library/new.zip',
-        name: 'new.zip',
-        itemType: 'file',
-      },
-    ]);
+  it('does not treat a plain file without metadata as an external change', () => {
+    expect(computeExternalChanges('C:/Library', [fileItem({})], [])).toEqual([]);
   });
 
   it('detects missing direct children from the database', () => {
@@ -185,9 +132,6 @@ describe('relocationLabel', () => {
 describe('useExternalChanges', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    apiMock.getItemTypes.mockResolvedValue([]);
-    apiMock.getFolderRulePreset.mockResolvedValue(null);
-    apiMock.applyRulesToItem.mockResolvedValue({ added: 0, updated: 0, removed: 0, tagged: 0 });
   });
 
   it('loads all DB pages before comparing filesystem changes', async () => {
@@ -212,101 +156,14 @@ describe('useExternalChanges', () => {
     expect(externalChanges.changes.value).toEqual([]);
   });
 
-  it('imports one untracked item without inheriting parent folder category', async () => {
-    apiMock.getItemByPath.mockResolvedValueOnce(dbItem({
-      id: 10,
-      path: 'C:/Library',
-      name: 'Library',
-      itemType: 'folder',
-      category: 'comic',
-    }));
-    apiMock.quickImportItem.mockResolvedValueOnce(dbItem({
-      id: 20,
-      path: 'C:/Library/new.zip',
-      name: 'new.zip',
-      category: 'default',
-    }));
+  it('leaves the old record untouched when explicitly treating a candidate as different', async () => {
     apiMock.listDirFiles.mockResolvedValueOnce([]);
     apiMock.getDirectoryItems.mockResolvedValueOnce(page([]));
-
-    const externalChanges = useExternalChanges(() => 'C:/Library');
-
-    await externalChanges.importOne('C:/Library/new.zip');
-
-    expect(apiMock.quickImportItem).toHaveBeenCalledWith('C:/Library/new.zip', true);
-    expect(apiMock.getItemByPath).toHaveBeenCalledWith('C:/Library');
-    expect(apiMock.setItemCategory).not.toHaveBeenCalled();
-    expect(apiMock.getItemTypes).toHaveBeenCalledTimes(1);
-    expect(apiMock.getFolderRulePreset).toHaveBeenCalledWith(10);
-    expect(apiMock.applyRulesToItem).not.toHaveBeenCalled();
-  });
-
-  it('applies parent folder preset rules when fixing an untracked child file', async () => {
-    const parentFolder = dbItem({
-      id: 10,
-      path: 'C:/Library',
-      name: 'Library',
-      itemType: 'folder',
-      fileSize: null,
-      fileModifiedAt: null,
-      category: 'default',
-    });
-    const importedItem = dbItem({
-      id: 20,
-      path: 'C:/Library/new.zip',
-      name: 'new.zip',
-      category: 'default',
-    });
-
-    apiMock.listDirFiles.mockResolvedValueOnce([fileItem({ path: 'C:/Library/new.zip', name: 'new.zip' })]);
-    apiMock.getDirectoryItems.mockResolvedValueOnce(page([importedItem]));
-    apiMock.quickImportItem.mockResolvedValueOnce(importedItem);
-    apiMock.getItemByPath.mockResolvedValueOnce(parentFolder);
-    apiMock.getFolderRulePreset.mockResolvedValueOnce(folderPreset({ folderItemId: 10, presetTypeId: 7 }));
-    apiMock.getItemTypes.mockResolvedValueOnce([
-      itemType({ id: 1, name: 'default', tagRules: [] }),
-      itemType({ id: 7, name: 'comic', tagRules }),
-    ]);
-
-    const externalChanges = useExternalChanges(() => 'C:/Library');
-
-    await externalChanges.importOne('C:/Library/new.zip');
-
-    expect(apiMock.quickImportItem).toHaveBeenCalledWith('C:/Library/new.zip', true);
-    expect(apiMock.getItemByPath).toHaveBeenCalledWith('C:/Library');
-    expect(apiMock.getFolderRulePreset).toHaveBeenCalledWith(10);
-    expect(apiMock.getItemTypes).toHaveBeenCalledTimes(1);
-    expect(apiMock.applyRulesToItem).toHaveBeenCalledWith(20, tagRules);
-    expect(apiMock.setItemCategory).not.toHaveBeenCalled();
-  });
-
-  it('does not apply parent category when the parent has only the default category', async () => {
-    apiMock.getItemByPath.mockResolvedValueOnce(dbItem({
-      id: 10,
-      path: 'C:/Library',
-      name: 'Library',
-      itemType: 'folder',
-      category: 'default',
-    }));
-    apiMock.quickImportItem.mockResolvedValueOnce(dbItem({
-      id: 20,
-      path: 'C:/Library/new.zip',
-      name: 'new.zip',
-      category: 'default',
-    }));
-    apiMock.listDirFiles.mockResolvedValueOnce([]);
-    apiMock.getDirectoryItems.mockResolvedValueOnce(page([]));
-
-    const externalChanges = useExternalChanges(() => 'C:/Library');
-
-    await externalChanges.importOne('C:/Library/new.zip');
-
-    expect(apiMock.quickImportItem).toHaveBeenCalledWith('C:/Library/new.zip', true);
-    expect(apiMock.setItemCategory).not.toHaveBeenCalled();
-    expect(apiMock.getItemTypes).toHaveBeenCalledTimes(1);
-    expect(apiMock.getItemByPath).toHaveBeenCalledWith('C:/Library');
-    expect(apiMock.getFolderRulePreset).toHaveBeenCalledWith(10);
-    expect(apiMock.applyRulesToItem).not.toHaveBeenCalled();
+    const dialog = useExternalChanges(() => 'C:/Library');
+    await dialog.dismissMove('C:/Library/new.zip');
+    expect(apiMock.dismissMove).toHaveBeenCalledExactlyOnceWith('C:/Library/new.zip');
+    expect(apiMock.confirmExternalMove).not.toHaveBeenCalled();
+    expect(apiMock.removeMissing).not.toHaveBeenCalled();
   });
 
   it('updates just the requested file and never scans its parent', async () => {
@@ -315,8 +172,7 @@ describe('useExternalChanges', () => {
     const health = useExternalChanges(() => 'C:/Library');
     await health.acceptModification('C:/Library/book.zip');
     expect(apiMock.acceptExternalModification).toHaveBeenCalledWith('C:/Library/book.zip');
-    expect(apiMock.incrementalScan).not.toHaveBeenCalled();
-    expect(apiMock.untrackItem).not.toHaveBeenCalled();
+    expect(apiMock.removeMissing).not.toHaveBeenCalled();
   });
 
   it('keeps original records unless the user confirms the selected move', async () => {
@@ -331,19 +187,18 @@ describe('useExternalChanges', () => {
     apiMock.getDirectoryItems.mockResolvedValueOnce(page([]));
     await health.confirmMove({ ...source, id: 8, verified: true }, target);
     expect(apiMock.confirmExternalMove).toHaveBeenCalledWith(8, target);
-    expect(apiMock.quickImportItem).not.toHaveBeenCalled();
-    expect(apiMock.untrackItem).not.toHaveBeenCalled();
+    expect(apiMock.removeMissing).not.toHaveBeenCalled();
   });
 
   it('only removes one missing item after explicit confirmation', async () => {
     const health = useExternalChanges(() => 'C:/Library');
     confirm.mockResolvedValueOnce(false);
     await health.removeMissingOne('C:/Library/first.zip');
-    expect(apiMock.untrackItem).not.toHaveBeenCalled();
+    expect(apiMock.removeMissing).not.toHaveBeenCalled();
     apiMock.listDirFiles.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
     apiMock.getDirectoryItems.mockResolvedValueOnce(page([]));
     await health.removeMissingOne('C:/Library/second.zip');
-    expect(apiMock.untrackItem).toHaveBeenCalledWith('C:/Library/second.zip', { allowMissing: true });
+    expect(apiMock.removeMissing).toHaveBeenCalledWith('C:/Library/second.zip');
   });
 
   it('retains a missing record if the file returns before removal', async () => {
@@ -351,7 +206,7 @@ describe('useExternalChanges', () => {
     apiMock.listDirFiles.mockResolvedValueOnce([fileItem({})]).mockResolvedValueOnce([fileItem({})]);
     apiMock.getDirectoryItems.mockResolvedValueOnce(page([dbItem({})]));
     await health.removeMissingOne('c:\\Library\\book.zip');
-    expect(apiMock.untrackItem).not.toHaveBeenCalled();
+    expect(apiMock.removeMissing).not.toHaveBeenCalled();
   });
 
   it('shows a move candidate once and waits for the user', async () => {
@@ -359,13 +214,11 @@ describe('useExternalChanges', () => {
     const path = 'C:/Library/another.zip';
     const originals = [{ id: 1, path: 'C:/Library/book.zip', verified: true }];
     apiMock.listDirFiles.mockResolvedValueOnce([fileItem({ path })]);
-    apiMock.getDirectoryItems.mockResolvedValueOnce(page([dbItem({})]));
-    apiMock.intakeNewItems.mockResolvedValueOnce({ matches: [{ path, originals }], imported: [] });
+    apiMock.getDirectoryItems.mockResolvedValueOnce(page([dbItem({}), dbItem({ id: 2, path, originals })]));
     await health.refresh();
     expect(health.changes.value).toMatchObject([{ kind: 'relocated', path, originals }]);
     expect(apiMock.confirmExternalMove).not.toHaveBeenCalled();
-    expect(apiMock.quickImportItem).not.toHaveBeenCalled();
-    expect(apiMock.untrackItem).not.toHaveBeenCalled();
+    expect(apiMock.removeMissing).not.toHaveBeenCalled();
   });
 
   it('invalidates pending confirmation when the health view closes', async () => {
@@ -374,7 +227,7 @@ describe('useExternalChanges', () => {
     const pending = health.removeMissingOne('C:/Library/book.zip');
     scope.stop();
     await pending;
-    expect(apiMock.untrackItem).not.toHaveBeenCalled();
+    expect(apiMock.removeMissing).not.toHaveBeenCalled();
     expect(apiMock.listDirFiles).not.toHaveBeenCalled();
   });
 

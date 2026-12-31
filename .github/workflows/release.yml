@@ -57,7 +57,12 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 覽得找 (Custom Tag Preview) ${{ github.ref_name }}
-          releaseBody: '首次使用請下載 setup.exe 安裝；之後可在程式內自動更新。'
+          releaseBody: |
+            **從舊版 SQLite 升級前請先備份。** 新版不會自動讀取或移轉舊版的 `comic.db`。若有舊標籤，請先關閉程式、備份舊庫與設定，依照[移轉工具說明](https://github.com/ml0427/Custom-tag-preview-software/tree/${{ github.ref_name }}/tools/migrate)預覽並核對目標。即使使用舊庫副本，確認移轉後仍會寫入原始資料夾。已使用 `.ctp` 的使用者無須再次移轉。
+
+            首次安裝請下載 Windows x64 的 `setup.exe`。資料夾預設為純瀏覽，請在「資料夾管理」選擇「僅儲存標籤」或「完整管理」來啟用寫入。備份時請一併保留隱藏的 `.ctp` 資料夾。
+
+            目錄和標籤頁預設使用「詳細資料」，保留個別檢視及子目錄設定。更多功能請見[操作說明](https://github.com/ml0427/Custom-tag-preview-software/blob/${{ github.ref_name }}/README.md)。
           releaseDraft: true
           prerelease: false
           args: --bundles nsis -- --locked

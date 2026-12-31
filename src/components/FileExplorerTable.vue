@@ -13,7 +13,15 @@ import { useFolderRuleActions } from '../composables/useFolderRuleActions';
 import { useFileExplorerColumns } from '../composables/useFileExplorerColumns';
 import { isReadableFileItem } from '../utils/readableItem';
 
+import { useFileTargets } from '../composables/useFileTargets';
+import type { View } from '../utils/explorer';
+import { displayName } from '../utils/explorer';
+import { showExtensions } from '../composables/useExplorer';
+
 const props = defineProps<{
+  view: View;
+  searchOnly: boolean;
+  dir: string | null;
   items: FileItem[];
   itemByPath: Map<string, Item>;
   selectedItemPath: string | null;
@@ -28,6 +36,9 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  (e: 'action', action: string, item: FileItem): void;
+  (e: 'openTab', path: string): void;
+  (e: 'dropApplied'): void;
   (e: 'click', item: FileItem, event: MouseEvent): void;
   (e: 'dblclick', item: FileItem): void;
   (e: 'randomOpen'): void;
@@ -39,11 +50,13 @@ const emit = defineEmits<{
   (e: 'deleteSelection'): void;
   (e: 'sort', col: 'name' | 'size' | 'date'): void;
   (e: 'editRules', item: FileItem): void;
+  (e: 'folderRules', path: string): void;
+  (e: 'rebuild', path: string): void;
   (e: 'rulesApplied'): void;
   (e: 'scrollPositionChange', stateKey: string, scrollTop: number): void;
 }>();
 
-const ROW_HEIGHT = 56;
+const ROW_HEIGHT = 34;
 const BUFFER = 15;
 
 // Context menu
@@ -61,7 +74,7 @@ const startRename = () => {
   editName.value = contextMenu.value.item.name;
   hideContextMenu();
   nextTick(() => {
-    const input = document.querySelector<HTMLInputElement>('.rename-input');
+    const input = outerRef.value?.querySelector<HTMLInputElement>('.rename-input');
     input?.focus();
     input?.select();
   });
@@ -71,7 +84,7 @@ const startRenameForItem = (item: FileItem) => {
   editingPath.value = item.path;
   editName.value = item.name;
   nextTick(() => {
-    const input = document.querySelector<HTMLInputElement>('.rename-input');
+    const input = outerRef.value?.querySelector<HTMLInputElement>('.rename-input');
     input?.focus();
     input?.select();
   });
@@ -152,7 +165,7 @@ onBeforeUnmount(() => {
   emitCurrentScrollPosition();
 });
 
-defineExpose({ restoreScrollPosition, captureScrollPosition });
+
 
 const currentIndex = computed(() => {
   if (!props.selectedItemPath) return -1;
@@ -211,15 +224,25 @@ const {
   onImgError,
 } = useThumbnailLoader();
 
+const thumbSignatures = new Map<string, string>();
+function thumbSignature(item: FileItem) {
+  const record = getDbItem(item, props.itemByPath);
+  return [record?.managed, record?.coverCachePath, item.modifiedSeconds, item.fileSize, item.settling, props.searchOnly].join('|');
+}
 const loadThumb = async (item: FileItem) => {
+  const signature = thumbSignature(item);
   const path = item.path;
-  if (thumbUrls.has(path) || thumbLoading.has(path) || item.isDir) return;
+  if (thumbUrls.has(path) || thumbLoading.has(path)) return;
   thumbLoading.add(path);
   try {
-    const url = await loadThumbUrl(item, props.itemByPath);
-    if (url) thumbUrls.set(path, url);
+    const url = await loadThumbUrl(item, props.itemByPath, 32, props.searchOnly);
+    if (url && thumbSignatures.get(path) === signature) thumbUrls.set(path, url);
   } finally {
     thumbLoading.delete(path);
+    if (thumbSignatures.get(path) !== signature) {
+      const current = visibleItems.value.find(file => file.path === path);
+      if (current) enqueueThumb(current);
+    }
   }
 };
 
@@ -228,7 +251,7 @@ const pumpThumbQueue = () => {
     const item = thumbQueue.shift();
     if (!item) continue;
     queuedThumbs.delete(item.path);
-    if (thumbUrls.has(item.path) || thumbLoading.has(item.path) || item.isDir) continue;
+    if (thumbUrls.has(item.path) || thumbLoading.has(item.path)) continue;
     activeThumbLoads++;
     loadThumb(item).finally(() => {
       activeThumbLoads--;
@@ -238,7 +261,8 @@ const pumpThumbQueue = () => {
 };
 
 const enqueueThumb = (item: FileItem) => {
-  if (item.isDir || thumbUrls.has(item.path) || thumbLoading.has(item.path) || queuedThumbs.has(item.path)) return;
+  if (!props.view.columns.includes('thumb') || props.searchOnly) return;
+  if (thumbUrls.has(item.path) || thumbLoading.has(item.path) || queuedThumbs.has(item.path)) return;
   queuedThumbs.add(item.path);
   thumbQueue.push(item);
   pumpThumbQueue();
@@ -265,7 +289,21 @@ const handleImgError = async (item: FileItem, event: Event) => {
   }
 };
 
-watch(visibleItems, items => {
+watch([visibleItems, () => props.view.columns, () => props.itemByPath, () => props.searchOnly], ([items]) => {
+  const visible = new Set(items.map(item => item.path));
+  for (const path of thumbSignatures.keys()) {
+    if (!visible.has(path)) {
+      thumbSignatures.delete(path);
+      thumbUrls.delete(path);
+    }
+  }
+  for (const item of items) {
+    const signature = thumbSignature(item);
+    if (thumbSignatures.get(item.path) !== signature) thumbUrls.delete(item.path);
+    thumbSignatures.set(item.path, signature);
+  }
+  thumbQueue.length = 0;
+  queuedThumbs.clear();
   items.forEach(item => enqueueThumb(item));
 }, { immediate: true });
 
@@ -308,6 +346,7 @@ const canRead = (item: FileItem): boolean => isReadableFileItem(item, getDbItem(
 
 const highlightText = (text: string | null | undefined): string => {
   if (!text) return '';
+  text = text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
   const q = props.searchQuery?.trim();
   if (!q) return text;
   const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -315,42 +354,54 @@ const highlightText = (text: string | null | undefined): string => {
 };
 
 
+const tableWidth = computed(() => {
+  const widths: Record<string, number> = { thumb: 37, name: 180, date: 144, type: 86, size: 88, tags: 130 }
+  return [...props.view.columns, 'name'].reduce((sum, key) => sum + (props.view.widths[key] || widths[key] || 0), 64)
+})
 const sortIcon = (col: string) => {
   if (props.frequentMode || props.sortBy !== col) return '';
   return props.sortDir === 'asc' ? '↑' : '↓';
 };
 
 const {
-  visibleCols,
+  visibleCols, width, resize,
   colPickerOpen,
   colPickerRef,
   toggleCol,
   colCount,
-} = useFileExplorerColumns();
+} = useFileExplorerColumns(() => props.view);
 // The template string ref resolves this setup binding at runtime.
 void colPickerRef;
+const { drag, hover, leave, drop, menu, over, hint } = useFileTargets(
+  props, item => emit('click',item,new MouseEvent('click')),
+  () => emit('dropApplied'), (action, item) => emit('action', action,item), applyRulesForItem, showContextMenu
+);
+const rename = (item: FileItem) => startRenameForItem(item);
+defineExpose({ restoreScrollPosition, captureScrollPosition, rename });
 </script>
 
 <template>
   <div class="vscroll-outer" ref="outerRef" tabindex="0">
-    <table class="comic-table archive-table">
+    <table class="comic-table archive-table" :style="{ minWidth: tableWidth + 'px' }">
       <thead class="sticky-header">
         <tr>
-          <th v-if="visibleCols.has('thumb')" class="col-thumb"></th>
-          <th class="col-name sortable" @click="emit('sort', 'name')">
+          <th v-if="visibleCols.has('thumb')" :style="width('thumb')" class="col-thumb"><i class="column-handle" @click.stop @pointerdown.stop.prevent="resize($event, 'thumb')"></i></th>
+          <th :style="width('name')" class="col-name sortable" @click="emit('sort', 'name')">
             檔名 <span class="sort-icon">{{ sortIcon('name') }}</span>
-          </th>
-          <th v-if="visibleCols.has('tags')" class="col-tags">標籤</th>
-          <th v-if="visibleCols.has('size')" class="col-size sortable" @click="emit('sort', 'size')">
+          <i class="column-handle" @click.stop @pointerdown.stop.prevent="resize($event, 'name')"></i></th>
+          <th v-if="visibleCols.has('type')" :style="width('type')" class="col-type">類型<i class="column-handle" @click.stop @pointerdown.stop.prevent="resize($event, 'type')"></i></th>
+          <th v-if="visibleCols.has('tags')" :style="width('tags')" class="col-tags">標籤<i class="column-handle" @click.stop @pointerdown.stop.prevent="resize($event, 'tags')"></i></th>
+          <th v-if="visibleCols.has('size')" :style="width('size')" class="col-size sortable" @click="emit('sort', 'size')">
             大小 <span class="sort-icon">{{ sortIcon('size') }}</span>
-          </th>
-          <th v-if="visibleCols.has('date')" class="col-date sortable" @click="emit('sort', 'date')">
+          <i class="column-handle" @click.stop @pointerdown.stop.prevent="resize($event, 'size')"></i></th>
+          <th v-if="visibleCols.has('date')" :style="width('date')" class="col-date sortable" @click="emit('sort', 'date')">
             日期 <span class="sort-icon">{{ sortIcon('date') }}</span>
-          </th>
+          <i class="column-handle" @click.stop @pointerdown.stop.prevent="resize($event, 'date')"></i></th>
           <th class="col-settings" ref="colPickerRef">
             <button class="col-settings-btn" @click="colPickerOpen = !colPickerOpen" title="欄位顯示設定">⚙</button>
             <div v-if="colPickerOpen" class="col-picker-popup" @click.stop>
               <label><input type="checkbox" :checked="visibleCols.has('thumb')" @change="toggleCol('thumb')"> 縮圖</label>
+              <label><input type="checkbox" :checked="visibleCols.has('type')" @change="toggleCol('type')"> 類型</label>
               <label><input type="checkbox" :checked="visibleCols.has('tags')" @change="toggleCol('tags')"> 標籤</label>
               <label><input type="checkbox" :checked="visibleCols.has('size')" @change="toggleCol('size')"> 大小</label>
               <label><input type="checkbox" :checked="visibleCols.has('date')" @change="toggleCol('date')"> 日期</label>
@@ -369,7 +420,11 @@ void colPickerRef;
           :aria-selected="isSelected(item)"
           @click="emit('click', item, $event)"
           @dblclick="emit('dblclick', item)"
-          @contextmenu.prevent="showContextMenu($event, item)"
+          draggable="true" :data-ctp-path="item.path" :data-ctp-dest="item.isDir ? item.path : undefined"
+          :data-ctp-selected="isSelected(item)" :data-over="over===item.path"
+          @dragstart="drag($event,item)" @dragover="hover($event,item)" @dragleave="leave" @drop="drop($event,item)"
+          @auxclick.middle.stop.prevent="item.isDir && emit('openTab',item.path)"
+          @contextmenu.prevent.stop="menu($event,item)"
         >
           <!-- Thumbnail -->
           <td v-if="visibleCols.has('thumb')" class="col-thumb">
@@ -401,7 +456,7 @@ void colPickerRef;
                 v-else
                 class="file-title"
                 :title="item.path"
-                v-html="highlightText(item.name)"
+                v-html="highlightText(displayName(item.name,item.isDir,showExtensions))"
               ></span>
               <span v-if="editingPath !== item.path" class="file-meta">
                 <span v-if="item.extension" class="file-extension">{{ item.extension.toUpperCase() }}</span>
@@ -413,6 +468,7 @@ void colPickerRef;
             </div>
           </td>
 
+          <td v-if="visibleCols.has('type')" class="col-type">{{item.isDir?'資料夾':item.extension?.toUpperCase() || '檔案'}}</td>
           <!-- Tags -->
           <td v-if="visibleCols.has('tags')" class="col-tags">
             <div class="tag-chips">
@@ -420,7 +476,6 @@ void colPickerRef;
                 v-for="tag in getItemTags(item).slice(0, 3)"
                 :key="tag.id"
                 class="mini-tag"
-                :style="tag.color ? { background: tag.color + '18', borderColor: tag.color + '55', color: tag.color } : {}"
               >{{ tag.name }}</span>
               <span v-if="getItemTags(item).length > 3" class="tag-more">
                 +{{ getItemTags(item).length - 3 }}
@@ -435,18 +490,7 @@ void colPickerRef;
           <td v-if="visibleCols.has('date')" class="col-date" :title="item.modifiedTime ?? ''">{{ item.modifiedTime ?? '' }}</td>
 
           <!-- Settings spacer -->
-          <td class="col-settings row-actions">
-            <button
-              class="row-details-btn"
-              type="button"
-              title="查看詳情"
-              :aria-label="`查看 ${item.name} 的詳情`"
-              @click.stop="emit('showDetails', item)"
-              @dblclick.stop
-            >
-              詳情
-            </button>
-          </td>
+          <td class="col-settings"></td>
         </tr>
         <tr v-if="bottomSpacerHeight > 0" class="spacer-row" :style="{ height: bottomSpacerHeight + 'px' }">
           <td :colspan="colCount"></td>
@@ -456,6 +500,7 @@ void colPickerRef;
   </div>
 
   <Teleport to="body">
+    <div v-if="hint" class="drag-hint" role="status">{{ hint }}</div>
     <div
       v-if="contextMenu.visible"
       ref="contextMenuRef"
@@ -466,9 +511,13 @@ void colPickerRef;
       <button v-if="contextMenu.item?.isDir" class="ctx-item" @click="emit('dblclick', contextMenu.item!); hideContextMenu()">進入資料夾</button>
       <button class="ctx-item" :disabled="isRandomOpening || !items.length" title="從目前顯示的檔案與資料夾中隨機開啟" @click="hideContextMenu(); emit('randomOpen')">隨機開啟一個項目</button>
       <button v-if="contextMenu.item && canRead(contextMenu.item)" class="ctx-item" @click="emit('read', contextMenu.item!); hideContextMenu()">開啟閱讀模式</button>
-      <button class="ctx-item" @click="emit('showDetails', contextMenu.item!); hideContextMenu()">查看詳情</button>
+      <button class="ctx-item" @click="emit('showDetails', contextMenu.item!); hideContextMenu()">預覽窗格</button>
       <div class="ctx-divider"></div>
       <button class="ctx-item" @click="emit('detail', contextMenu.item!); hideContextMenu()">{{ contextMenu.item?.isDir ? '編輯標籤與備註…' : '編輯標籤…' }}</button>
+      <template v-if="contextMenu.item?.isDir">
+        <button class="ctx-item" @click="emit('folderRules', contextMenu.item!.path); hideContextMenu()">設定資料夾規則…</button>
+        <button class="ctx-item" @click="emit('rebuild', contextMenu.item!.path); hideContextMenu()">重建此目錄的標籤索引…</button>
+      </template>
       <button class="ctx-item" @click="applyRulesForItem(contextMenu.item!)">套用標籤規則</button>
       <button class="ctx-item" @click="emit('editRules', contextMenu.item!); hideContextMenu()">編輯標籤規則…</button>
       <div class="ctx-divider"></div>
@@ -479,6 +528,8 @@ void colPickerRef;
 </template>
 
 <style scoped>
+[data-over="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+.drag-hint { position: fixed; z-index: 1500; bottom: 42px; left: 50%; padding: 8px 12px; background: var(--surface-raised); color: var(--accent); border: 1px solid var(--accent-border); border-radius: 5px; pointer-events: none; }
 .vscroll-outer {
   width: 100%;
   height: 100%; /* 改用 100% 配合父層 flex */
@@ -500,6 +551,7 @@ void colPickerRef;
 
 .comic-table {
   width: 100%;
+  min-width: 420px;
   /* separate + 0 spacing 修復 sticky <th> 在 webkit/blink 下的 hit-test 漏洞，
      避免 hover 落到捲出畫面的 row 觸發其 :title tooltip */
   border-collapse: separate;
@@ -519,8 +571,7 @@ void colPickerRef;
   font-size: 12px;
   font-weight: 600;
   color: var(--content-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: normal;
   z-index: 50;
   border-bottom: 1px solid var(--border-strong);
   user-select: none;
@@ -537,47 +588,12 @@ void colPickerRef;
 
 .sort-icon { opacity: 0.8; }
 
-.row-actions {
-  text-align: right;
-}
-
-.row-details-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 26px;
-  padding: 0;
-  border: 1px solid var(--border-default);
-  border-radius: 6px;
-  background: var(--bg-overlay-soft);
-  color: var(--text-secondary);
-  font-size: max(12px, 0.78rem);
-  line-height: 1;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.15s, color 0.15s, border-color 0.15s, background 0.15s;
-}
-
-.row-details-btn:focus-visible {
-  opacity: 1;
-}
-
-.row-details-btn:hover {
-  background: var(--accent-bg-subtle);
-  border-color: var(--accent);
-  color: var(--text-primary);
-}
-
-tr:hover .row-details-btn {
-  opacity: 1;
-}
-
 .comic-table td {
-  height: 56px;
-  padding: 7px 12px;
+  height: 34px;
+  padding: 2px 7px;
   border-bottom: 1px solid var(--line-subtle);
   font-size: 0.875rem;
+  line-height: 1.25;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -592,7 +608,10 @@ tr:hover .row-details-btn {
 .comic-table tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 
 /* Column widths */
-.col-thumb    { width: 56px; min-width: 52px; padding: 7px; }
+.col-type { width: 86px; color: var(--content-secondary); text-overflow: ellipsis; overflow: hidden; }
+.column-handle { position: absolute; inset: 4px -1px 4px auto; width: 7px; cursor: col-resize; border-right: 1px solid var(--line-default); touch-action: none; }
+.column-handle:hover { background: var(--accent-bg-subtle); }
+.col-thumb    { width: 37px; min-width: 32px; padding: 3px; }
 .col-name     { width: auto; }
 .col-tags     { width: 22%; }
 .col-size     { width: 88px; min-width: 64px; text-align: right; font-family: var(--font-mono); font-size: 11px; color: var(--text-tertiary); }
@@ -654,7 +673,7 @@ tr:hover .row-details-btn {
 }
 .compact-meta { display: none; }
 @container gallery (max-width: 540px) {
-  .col-date, .col-size, .file-extension { display: none; }
+  .col-date, .col-size, .col-type, .file-extension { display: none; }
   .compact-meta { display: inline; }
   .col-tags { width: 24%; }
   .tag-chips .mini-tag { max-width: 100%; text-overflow: ellipsis; overflow: hidden; display: block; padding-inline: 4px; }
@@ -662,12 +681,10 @@ tr:hover .row-details-btn {
 
 /* Thumbnail */
 .thumb-wrap {
-  width: 30px;
-  height: 40px;
-  border-radius: var(--radius-md);
+  width: 25px;
+  height: 25px;
+  border-radius: 3px;
   overflow: hidden;
-  background: var(--bg-image-placeholder);
-  border: 1px solid var(--line-default);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -676,7 +693,7 @@ tr:hover .row-details-btn {
 .thumb-img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
 .thumb-icon { font-size: 1.1rem; }
 
@@ -690,7 +707,7 @@ tr:hover .row-details-btn {
 }
 .file-title {
   font-family: var(--font-jp);
-  font-weight: 600;
+  font-weight: 400;
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -781,4 +798,5 @@ tr:hover .row-details-btn {
   border-radius: 2px;
   padding: 0 1px;
 }
+.name-cell .file-meta { display: none; }
 </style>

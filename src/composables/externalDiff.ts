@@ -1,7 +1,7 @@
 import type { FileItem, Item } from '../api';
 import { pathKey } from '../utils/pathKey';
 
-export type ExternalChangeKind = 'untracked' | 'missing' | 'modified' | 'relocated';
+export type ExternalChangeKind = 'missing' | 'modified' | 'relocated';
 
 export interface OriginalFile {
   id: number;
@@ -41,13 +41,11 @@ export function computeExternalChanges(
 
   for (const fileItem of fileItems) {
     const dbItem = dbByPath.get(pathKey(fileItem.path));
-    if (!dbItem) {
+    if (!dbItem) continue;
+    if (dbItem.originals?.length) {
       changes.push({
-        kind: 'untracked',
-        path: fileItem.path,
-        name: fileItem.name,
-        itemType: fileItem.isDir ? 'folder' : 'file',
-        message: '檔案系統有項目，但資料庫尚未追蹤',
+        kind: 'relocated', path: fileItem.path, name: fileItem.name,
+        itemType: 'file', originals: dbItem.originals, message: '可能已移動或重新命名，請核對原紀錄',
       });
       continue;
     }
@@ -63,22 +61,25 @@ export function computeExternalChanges(
           path: fileItem.path,
           name: fileItem.name,
           itemType: 'file',
-          message: '磁碟上的大小或修改時間和資料庫紀錄不同',
+          message: '磁碟上的大小或修改時間和原有紀錄不同',
         });
       }
     }
   }
 
+  const paired = new Set(changes.flatMap(change =>
+    change.originals?.map(original => pathKey(original.path)) ?? []
+  ));
   const currentKey = pathKey(sourcePath);
   for (const dbItem of dbItems) {
     if (parentPathKey(dbItem.path) !== currentKey) continue;
-    if (!fsByPath.has(pathKey(dbItem.path))) {
+    if (!paired.has(pathKey(dbItem.path)) && !fsByPath.has(pathKey(dbItem.path))) {
       changes.push({
         kind: 'missing',
         path: dbItem.path,
         name: dbItem.name,
         itemType: dbItem.itemType,
-        message: '資料庫有紀錄，但目前目錄中找不到項目',
+        message: '有原始紀錄，但目前目錄中找不到項目',
       });
     }
   }

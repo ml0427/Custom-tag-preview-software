@@ -9,10 +9,16 @@ import { useFolderRuleActions } from '../composables/useFolderRuleActions';
 import { isReadableFileItem } from '../utils/readableItem';
 import { pathKey } from '../utils/pathKey';
 import { revealRowTop, type Density } from '../composables/useGalleryViewState';
-import { gridInfoHeight, useVirtualGrid } from '../composables/useVirtualGrid';
+import { useVirtualGrid } from '../composables/useVirtualGrid';
 import ThumbnailCard from './ThumbnailCard.vue';
 
+import { useFileTargets } from '../composables/useFileTargets';
+import type { View } from '../utils/explorer';
+
 const props = defineProps<{
+  view: View;
+  searchOnly: boolean;
+  dir: string | null;
   items: FileItem[];
   coverSize: number;
   density: Density;
@@ -27,6 +33,9 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  (e: 'action', action: string, item: FileItem): void;
+  (e: 'openTab', path: string): void;
+  (e: 'dropApplied'): void;
   (e: 'click', item: FileItem, event: MouseEvent): void;
   (e: 'dblclick', item: FileItem): void;
   (e: 'randomOpen'): void;
@@ -38,6 +47,8 @@ const emit = defineEmits<{
   (e: 'delete', item: FileItem): void;
   (e: 'deleteSelection'): void;
   (e: 'editRules', item: FileItem): void;
+  (e: 'folderRules', path: string): void;
+  (e: 'rebuild', path: string): void;
   (e: 'rulesApplied'): void;
   (e: 'scrollPositionChange', stateKey: string, scrollTop: number): void;
 }>();
@@ -78,10 +89,16 @@ const MAX_ARCHIVE_PAGE_COUNT_LOADS = 4;
 const outerRef = ref<HTMLElement | null>(null);
 const cardRefs = ref<Record<string, any>>({});
 const virtualItems = computed(() => props.items);
-const infoHeight = computed(() => gridInfoHeight(props.density));
 const virtualGrid = useVirtualGrid(virtualItems, outerRef, {
-  gap: 14, paddingInline: 4, overscanRows: 2,
-  coverSize: () => props.coverSize, infoHeight: () => infoHeight.value,
+  paddingInline: 4, overscanRows: 3,
+  layout: () => props.view.layout, coverSize: () => props.coverSize, density: () => props.density,
+});
+const metrics = virtualGrid.metrics;
+const detailedIcons = computed(() => !['small','list','tiles','content'].includes(props.view.layout ?? ''));
+const renderSize = computed(() => {
+  // Avoid repeated shell reads during smooth zoom. Reserve enough pixels for the next step.
+  const size = metrics.value.icon;
+  return size <= 18 ? 24 : size <= 48 ? 64 : size <= 120 ? 144 : size <= 200 ? 224 : 320;
 });
 const virtualColumnCount = virtualGrid.columnCount;
 const virtualRowHeight = virtualGrid.rowHeight;
@@ -93,11 +110,14 @@ const getThumbSignature = (item: FileItem): string => {
   const dbItem = getDbItem(item, props.itemByPath);
   return [
     pathKey(item.path),
+    renderSize.value, props.searchOnly,
+    item.settling,
     item.fileSize ?? '',
     item.modifiedTime ?? '',
     dbItem?.id ?? '',
     dbItem?.fileModifiedAt ?? '',
     dbItem?.coverCachePath ?? '',
+    dbItem?.managed ?? '',
     dbItem?.fingerprint ?? '',
   ].join('|');
 };
@@ -166,10 +186,10 @@ const captureScrollPosition = () => {
 const loadThumb = async (item: FileItem) => {
   const path = item.path;
   const requestSignature = getThumbSignature(item);
-  if (thumbUrls.has(path) || thumbLoading.has(path) || item.isDir) return;
+  if (thumbUrls.has(path) || thumbLoading.has(path)) return;
   thumbLoading.add(path);
   try {
-    const url = await loadThumbUrl(item, props.itemByPath);
+    const url = await loadThumbUrl(item, props.itemByPath, renderSize.value, props.searchOnly);
     const currentItem = props.items.find(candidate => candidate.path === path);
     if (url && currentItemPaths.has(path) && currentItem && getThumbSignature(currentItem) === requestSignature) {
       thumbUrls.set(path, url);
@@ -208,7 +228,7 @@ const pumpThumbQueue = () => {
     if (!item) continue;
     queuedThumbs.delete(item.path);
 
-    if (thumbUrls.has(item.path) || thumbLoading.has(item.path) || item.isDir) {
+    if (thumbUrls.has(item.path) || thumbLoading.has(item.path)) {
       continue;
     }
 
@@ -221,24 +241,24 @@ const pumpThumbQueue = () => {
 };
 
 const enqueueThumb = (item: FileItem) => {
-  if (item.isDir || thumbUrls.has(item.path) || thumbLoading.has(item.path) || queuedThumbs.has(item.path)) return;
+  if (thumbUrls.has(item.path) || thumbLoading.has(item.path) || queuedThumbs.has(item.path)) return;
   queuedThumbs.add(item.path);
   thumbQueue.push(item);
   pumpThumbQueue();
 };
 
 const shouldLoadThumb = (item: FileItem) =>
-  !item.isDir && !thumbUrls.has(item.path) && !thumbLoading.has(item.path);
+  !props.searchOnly && !item.settling && !thumbUrls.has(item.path) && !thumbLoading.has(item.path);
 
 const shouldLoadArchivePageCount = (item: FileItem) =>
-  props.density === 'organize' && canLoadArchivePageCount(item)
+  detailedIcons.value && !props.searchOnly && props.density === 'organize' && getDbItem(item, props.itemByPath)?.managed !== false && canLoadArchivePageCount(item)
   && !archivePageCounts.has(item.path)
   && !archivePageCountLoading.has(item.path);
 
 const loadArchivePageCountForItem = async (item: FileItem) => {
   const path = item.path;
   const requestSignature = getThumbSignature(item);
-  if (!shouldLoadArchivePageCount(item)) return;
+  if (item.settling || !shouldLoadArchivePageCount(item)) return;
   archivePageCountLoading.add(path);
   try {
     const count = await loadArchivePageCount(item);
@@ -259,7 +279,7 @@ const pumpArchivePageCountQueue = () => {
     if (!item) continue;
     queuedArchivePageCounts.delete(item.path);
 
-    if (!shouldLoadArchivePageCount(item)) {
+    if (item.settling || !shouldLoadArchivePageCount(item)) {
       continue;
     }
 
@@ -272,7 +292,7 @@ const pumpArchivePageCountQueue = () => {
 };
 
 const enqueueArchivePageCount = (item: FileItem) => {
-  if (!shouldLoadArchivePageCount(item) || queuedArchivePageCounts.has(item.path)) return;
+  if (item.settling || !shouldLoadArchivePageCount(item) || queuedArchivePageCounts.has(item.path)) return;
   queuedArchivePageCounts.add(item.path);
   archivePageCountQueue.push(item);
   pumpArchivePageCountQueue();
@@ -297,7 +317,7 @@ const registerCard = (el: Element | null, item: FileItem) => {
     return;
   }
   cardElements.set(item.path, { el, item });
-  if (!item.isDir) observeCard(el, item);
+  observeCard(el, item);
 };
 
 const resetObserver = () => {
@@ -329,7 +349,7 @@ const resetObserver = () => {
   cardElements.forEach(({ el, item }) => observeCard(el, item));
 };
 
-watch(() => ({ items: props.items, itemByPath: props.itemByPath }), ({ items }) => {
+watch(() => ({ items: props.items, itemByPath: props.itemByPath, size: renderSize.value, search: props.searchOnly }), ({ items }, previous) => {
   const livePaths = new Set(items.map(item => item.path));
   currentItemPaths = livePaths;
   const liveSignatures = new Map(items.map(item => [item.path, getThumbSignature(item)]));
@@ -358,7 +378,8 @@ watch(() => ({ items: props.items, itemByPath: props.itemByPath }), ({ items }) 
   queuedThumbs.clear();
   archivePageCountQueue.splice(0, archivePageCountQueue.length);
   queuedArchivePageCounts.clear();
-  resetObserverAndRestoreScroll();
+  if (previous && previous.items === items && previous.size !== renderSize.value) nextTick(resetObserver);
+  else resetObserverAndRestoreScroll();
 }, { immediate: true });
 
 watch(() => props.scrollStateKey, (_nextKey, previousKey) => {
@@ -380,12 +401,12 @@ watch([virtualColumnCount, virtualRowHeight], ([cols, pitch], [previousCols, pre
     emitCurrentScrollPosition();
   });
 });
-watch(() => props.density, () => nextTick(resetObserver));
+watch([() => props.density, () => props.view.layout], () => nextTick(resetObserver));
 onMounted(resetObserverAndRestoreScroll);
 onBeforeUnmount(() => {
   emitCurrentScrollPosition();
 });
-defineExpose({ restoreScrollPosition, captureScrollPosition });
+
 onUnmounted(() => {
   thumbObserver?.disconnect();
   thumbSignatures.clear();
@@ -442,17 +463,23 @@ const startRenameCtx = () => {
   cardRefs.value[item.path]?.startRename();
   hideContextMenu();
 };
+const { drag, hover, leave, drop, menu, over, hint } = useFileTargets(
+  props, item => emit('click',item,new MouseEvent('click')),
+  () => emit('dropApplied'), (action, item) => emit('action', action,item), applyRulesForItem, showContextMenu
+);
+const rename = (item: FileItem) => cardRefs.value[item.path]?.startRename();
+defineExpose({ restoreScrollPosition, captureScrollPosition, rename });
 </script>
 
 <template>
-  <div class="thumb-grid-outer" ref="outerRef" tabindex="0" role="listbox" aria-label="封面" aria-multiselectable="true" @keydown="handleKeydown" @scroll.passive="handleOuterScroll" @contextmenu.prevent>
+  <div class="thumb-grid-outer" ref="outerRef" tabindex="0" role="listbox" aria-label="檔案與資料夾" aria-multiselectable="true" @keydown="handleKeydown" @scroll.passive="handleOuterScroll" @contextmenu.prevent>
     <div class="thumb-grid-spacer" :style="{ height: virtualTopSpacerHeight + 'px' }" aria-hidden="true"></div>
     <div
       class="thumb-grid"
       :style="{
-        gridTemplateColumns: `repeat(${virtualColumnCount}, minmax(0, 1fr))`,
-        '--thumb-cell-height': `${virtualRowHeight - 14}px`,
-        '--thumb-info-height': infoHeight + 'px',
+        gridTemplateColumns: `repeat(${virtualColumnCount}, ${metrics.track})`,
+        '--thumb-cell-height': `${virtualRowHeight}px`,
+        '--file-icon-size': metrics.icon + 'px',
       }"
     >
       <div
@@ -460,14 +487,19 @@ const startRenameCtx = () => {
         :key="item.path"
         :ref="el => registerCard(el as Element | null, item)"
         class="thumb-grid-cell"
-        @contextmenu.prevent="showContextMenu($event, item)"
+        draggable="true" :data-ctp-path="item.path" :data-ctp-dest="item.isDir ? item.path : undefined"
+          :data-ctp-selected="isSelected(item)" :data-over="over===item.path"
+          @dragstart="drag($event,item)" @dragover="hover($event,item)" @dragleave="leave" @drop="drop($event,item)"
+          @auxclick.middle.stop.prevent="item.isDir && emit('openTab',item.path)"
+          @contextmenu.prevent.stop="menu($event,item)"
       >
         <ThumbnailCard
-          :ref="el => { if (el) cardRefs[item.path] = el }"
+          :ref="el => { if (el) cardRefs[item.path] = el; else delete cardRefs[item.path] }"
           :item="item"
           :dbItem="getDbItem(item, itemByPath) ?? undefined"
           :isSelected="isSelected(item)"
           :density="density"
+          :layout="view.layout"
           :class="{ current: item.path === selectedItemPath }"
           :coverUrl="thumbUrls.get(item.path) ?? null"
           :showCover="!!thumbUrls.get(item.path)"
@@ -480,9 +512,8 @@ const startRenameCtx = () => {
           :openCount="getDbItem(item, itemByPath)?.openCount ?? 0"
           @click="emit('click', item, $event)"
           @dblclick="emit('dblclick', item)"
-          @showDetails="emit('showDetails', item)"
           @tagClick="emit('tagClick', $event)"
-          @contextmenu="showContextMenu($event, item)"
+          @contextmenu="menu($event,item)"
           @rename="emit('rename', item, $event)"
           @imgError="handleImgError(item)"
         />
@@ -492,6 +523,7 @@ const startRenameCtx = () => {
   </div>
 
   <Teleport to="body">
+    <div v-if="hint" class="drag-hint" role="status">{{ hint }}</div>
     <div
       v-if="contextMenu.visible"
       ref="contextMenuRef"
@@ -502,9 +534,13 @@ const startRenameCtx = () => {
       <button v-if="contextMenu.item?.isDir" class="ctx-item" @click="emit('dblclick', contextMenu.item!); hideContextMenu()">進入資料夾</button>
       <button class="ctx-item" :disabled="isRandomOpening || !items.length" title="從目前顯示的檔案與資料夾中隨機開啟" @click="hideContextMenu(); emit('randomOpen')">隨機開啟一個項目</button>
       <button v-if="contextMenu.item && canRead(contextMenu.item)" class="ctx-item" @click="emit('read', contextMenu.item!); hideContextMenu()">開啟閱讀模式</button>
-      <button class="ctx-item" @click="emit('showDetails', contextMenu.item!); hideContextMenu()">查看詳情</button>
+      <button class="ctx-item" @click="emit('showDetails', contextMenu.item!); hideContextMenu()">預覽窗格</button>
       <div class="ctx-divider"></div>
       <button class="ctx-item" @click="emit('detail', contextMenu.item!); hideContextMenu()">{{ contextMenu.item?.isDir ? '編輯標籤與備註…' : '編輯標籤…' }}</button>
+      <template v-if="contextMenu.item?.isDir">
+        <button class="ctx-item" @click="emit('folderRules', contextMenu.item!.path); hideContextMenu()">設定資料夾規則…</button>
+        <button class="ctx-item" @click="emit('rebuild', contextMenu.item!.path); hideContextMenu()">重建此目錄的標籤索引…</button>
+      </template>
       <button class="ctx-item" @click="applyRulesForItem(contextMenu.item!)">套用標籤規則</button>
       <button class="ctx-item" @click="emit('editRules', contextMenu.item!); hideContextMenu()">編輯標籤規則…</button>
       <div class="ctx-divider"></div>
@@ -515,20 +551,22 @@ const startRenameCtx = () => {
 </template>
 
 <style scoped>
+[data-over="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+.drag-hint { position: fixed; z-index: 1500; bottom: 42px; left: 50%; padding: 8px 12px; background: var(--surface-raised); color: var(--accent); border: 1px solid var(--accent-border); border-radius: 5px; pointer-events: none; }
 .thumb-grid-outer {
   width: 100%;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-anchor: none;
-  padding: 14px 2px 24px;
+  padding: 4px 2px 8px;
   box-sizing: border-box;
   background: var(--surface-canvas);
   container-type: inline-size;
 }
 
-.thumb-grid-outer:focus-visible :deep(.thumb-card.current .thumb-cover) {
-  outline-offset: 2px;
+.thumb-grid-outer:focus-visible :deep(.thumb-card.current) {
+  outline-offset: -2px;
   outline: 2px dashed var(--accent);
 }
 
@@ -546,14 +584,14 @@ const startRenameCtx = () => {
 
 .thumb-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  gap: 0;
   grid-auto-rows: var(--thumb-cell-height, auto);
   align-items: stretch;
 }
 
 .thumb-grid-cell {
   height: var(--thumb-cell-height, auto);
+  min-width: 0;
   min-height: 0;
 }
 

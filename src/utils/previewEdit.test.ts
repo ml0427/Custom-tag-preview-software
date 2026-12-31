@@ -23,11 +23,11 @@ const item = (overrides: Partial<Item>): Item => ({
 });
 
 describe('getPreviewEditCapabilities', () => {
-  it('enables file editing fields without folder-only automation', () => {
-    expect(getPreviewEditCapabilities(item({ itemType: 'file' }))).toEqual({
+  it('enables file notes and ZIP cover editing without folder-only automation', () => {
+    expect(getPreviewEditCapabilities(item({ itemType: 'file' }), 'full')).toEqual({
       canEditName: true,
       canEditTags: true,
-      canEditNote: false,
+      canEditNote: true,
       canEditCategory: false,
       canEditFolderRules: false,
       canEditCoverImages: true,
@@ -41,7 +41,7 @@ describe('getPreviewEditCapabilities', () => {
       name: 'Series',
       fileSize: null,
       category: null,
-    }))).toEqual({
+    }), 'full')).toEqual({
       canEditName: true,
       canEditTags: true,
       canEditNote: true,
@@ -49,5 +49,28 @@ describe('getPreviewEditCapabilities', () => {
       canEditFolderRules: true,
       canEditCoverImages: false,
     });
+  });
+
+  it('allows manual tags and notes in tags-only folders but no automatic rules', () => {
+    expect(getPreviewEditCapabilities(item({ itemType: 'folder' }), 'tags')).toMatchObject({
+      canEditName: true, canEditTags: true, canEditNote: true, canEditFolderRules: false, canEditCoverImages: false,
+    });
+    expect(getPreviewEditCapabilities(item({ path: 'C:/Library/圖片.CbZ' }), 'tags')).toMatchObject({
+      canEditCoverImages: true, canEditNote: true, canEditTags: true,
+    });
+  });
+
+  it.each(['png', 'rar', 'zip.bak', 'pdf', '7z'])('hides cover editing on %s', extension => {
+    expect(getPreviewEditCapabilities(item({ path: 'C:/Library/book.' + extension }), 'full').canEditCoverImages).toBe(false);
+  });
+
+  it('keeps rename available in browse mode and does not expose metadata editing until permissions are known', () => {
+    const readOnly = {
+      canEditName: true, canEditTags: false, canEditNote: false, canEditCategory: false,
+      canEditFolderRules: false, canEditCoverImages: false,
+    };
+    expect(getPreviewEditCapabilities(item({}))).toEqual(readOnly);
+    expect(getPreviewEditCapabilities(item({ itemType: 'folder' }), 'browse')).toEqual(readOnly);
+    expect(getPreviewEditCapabilities(item({ existsOnDisk: false }), 'full')).toEqual({ ...readOnly, canEditName: false });
   });
 });

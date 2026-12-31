@@ -13,10 +13,6 @@ const emit = defineEmits<{
   (e: 'tagClick', tag: Tag): void;
 }>();
 
-const tagStyle = (color?: string | null) => {
-  if (!color) return {};
-  return { background: `${color}22`, color, borderColor: `${color}66` };
-};
 </script>
 
 <template>
@@ -35,7 +31,6 @@ const tagStyle = (color?: string | null) => {
         <span
           v-for="tag in tags" :key="tag.id"
           class="tag clickable-tag"
-          :style="tagStyle(tag.color)"
           @click="emit('tagClick', tag)"
         >{{ tag.name }}</span>
         <span v-if="tags.length === 0" class="no-tags">尚未添加標籤</span>

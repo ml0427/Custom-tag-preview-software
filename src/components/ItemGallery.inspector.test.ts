@@ -15,7 +15,17 @@ describe('Archive Workbench Inspector', () => {
 
   it('names and exposes the Inspector region', () => {
     expect(preview).toContain('class="preview-pane inspector-panel"');
-    expect(preview).toContain('aria-label="項目 Inspector"');
+    expect(preview).toContain('aria-label="預覽窗格"');
+  });
+
+  it('uses one persisted pane for preview, editing and bulk tagging', () => {
+    expect(gallery.match(/<PreviewPane\b/g)).toHaveLength(1);
+    expect(gallery).not.toMatch(/<(QuickTagPane|ExplorerInfoPane)\b/);
+    expect(gallery).toContain("props.state.view.pane === 'preview'");
+    expect(preview).toContain('<PreviewEditPanel');
+    expect(preview).toContain('<QuickTagPane');
+    expect(preview).toContain('multiple || quick');
+    expect(preview).toContain('!props.hidden');
   });
 
   it('opens item details from both gallery views', () => {
@@ -28,7 +38,9 @@ describe('Archive Workbench Inspector', () => {
   });
 
   it('keeps the gallery header compact and contextual', () => {
-    expect(gallery).toContain('class="workspace-breadcrumb"');
+    const address = readFileSync(new URL('./AddressBar.vue', import.meta.url), 'utf8');
+    expect(address).toContain('class="workspace-breadcrumb"');
+    expect(gallery).not.toContain('class="workspace-heading"');
     expect(gallery).not.toContain('class="workspace-count"');
     expect(gallery).not.toContain('class="workspace-index"');
     expect(gallery).not.toContain('class="workspace-kicker"');

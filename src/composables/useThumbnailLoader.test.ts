@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useThumbnailLoader } from './useThumbnailLoader';
 import { api } from '../api';
+import { nativeImage } from '../platform';
+
+vi.mock('../platform', () => ({ nativeImage: vi.fn() }));
 import type { FileItem, Item } from '../api';
 import { pathKey } from '../utils/pathKey';
 
@@ -55,13 +58,34 @@ const dbItem = (path: string): Item => ({
   missingSince: null,
   lastSeenAt: '2026-05-21T10:00:00Z',
   importAt: '2026-05-21T10:00:00Z',
-  tags: [{ id: 7, name: 'Action', color: '#f0b229' }],
+  tags: [{ id: 7, name: 'Action' }],
   openCount: 0,
 });
 
 describe('useThumbnailLoader', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('uses Windows thumbnails for unmanaged files and during initial directory loading', async () => {
+    const file = fileItem('C:/Library/book.zip');
+    const items = new Map([[pathKey(file.path), { ...dbItem(file.path), managed: false }]]);
+    const loader = useThumbnailLoader();
+    vi.mocked(nativeImage).mockResolvedValueOnce('native').mockResolvedValueOnce('').mockResolvedValueOnce('icon');
+    expect(await loader.loadThumbUrl(file, items, 32)).toBe('native');
+    expect(await loader.loadThumbUrl(file, new Map(), 120)).toBe('icon');
+    expect(nativeImage).toHaveBeenLastCalledWith(file.path, 120, true);
+    expect(apiMock.ensureThumbCache).not.toHaveBeenCalled();
+    expect(apiMock.getZipCoverByPath).not.toHaveBeenCalled();
+    expect(apiMock.getCoverBase64).not.toHaveBeenCalled();
+  });
+
+  it('keeps explicitly chosen covers visible after switching to browse mode', async () => {
+    const file = fileItem('C:/Library/book.zip');
+    const items = new Map([[pathKey(file.path), { ...dbItem(file.path), managed: false, coverCachePath: 'page.png' }]]);
+    apiMock.ensureThumbCache.mockResolvedValueOnce('data:image/jpeg;base64,custom');
+    expect(await useThumbnailLoader().loadThumbUrl(file, items, 120)).toBe('data:image/jpeg;base64,custom');
+    expect(nativeImage).not.toHaveBeenCalled();
   });
 
   it('looks up DB items with normalized path keys for list and grid views', () => {
@@ -72,7 +96,7 @@ describe('useThumbnailLoader', () => {
 
     const item = loader.getDbItem(fileItem('C:\\Library\\book.zip'), itemByPath);
 
-    expect(item?.tags).toEqual([{ id: 7, name: 'Action', color: '#f0b229' }]);
+    expect(item?.tags).toEqual([{ id: 7, name: 'Action' }]);
   });
 
   it('uses physical file types without legacy category labels, colors, or icons', () => {
@@ -88,42 +112,26 @@ describe('useThumbnailLoader', () => {
     expect(loader.getIcon(item, itemByPath)).toBe('📦');
   });
 
-  it('adds a stable cache-busting query to comic-cache thumbnail urls', () => {
-    const loader = useThumbnailLoader();
-    const item = {
-      ...dbItem('C:/Library/book.zip'),
-      id: 326,
-      coverCachePath: '001.webp',
-    };
-
-    const url = loader.buildThumbCacheUrl(item);
-
-    expect(url).toBe(
-      'http://comic-cache.localhost/326.jpg?v=001.webp%7C1779340800%7CC%3A%2FLibrary%2Fbook.zip'
-    );
-  });
-
-  it('uses the validated cache for tracked image and archive items without a custom cover', async () => {
-    const loader = useThumbnailLoader();
+  it('uses only the opaque thumbnail token and does not expose the path or item ID', async () => {
     const item = fileItem('C:/Library/book.zip');
     const db = dbItem(item.path);
-    const itemByPath = new Map<string, Item>([[pathKey(item.path), db]]);
-
-    const url = await loader.loadThumbUrl(item, itemByPath);
-
+    const items = new Map([[pathKey(item.path), db]]);
+    const token = 'b'.repeat(64);
+    apiMock.ensureThumbCache.mockResolvedValueOnce(token);
+    const loader = useThumbnailLoader();
+    expect(await loader.loadThumbUrl(item, items)).toBe('http://comic-cache.localhost/' + token);
     expect(apiMock.ensureThumbCache).toHaveBeenCalledWith(db.id);
     expect(apiMock.getCoverBase64).not.toHaveBeenCalled();
-    expect(url).toContain('comic-cache.localhost/42.jpg?v=');
+    expect(() => loader.buildThumbCacheUrl('../other.png')).toThrow();
   });
 
-  it('changes the cache URL when the content fingerprint changes', () => {
-    const loader = useThumbnailLoader();
-    const first = loader.buildThumbCacheUrl({ ...dbItem('C:/Library/book.zip'), fingerprint: 'fp-a' });
-    const second = loader.buildThumbCacheUrl({ ...dbItem('C:/Library/book.zip'), fingerprint: 'fp-b' });
-
-    expect(first).not.toBe(second);
-    expect(first).toContain('fp-a');
-    expect(second).toContain('fp-b');
+  it('shows a read-only thumbnail in memory without a protocol call or a second extraction', async () => {
+    const item = fileItem('C:/Library/book.zip');
+    const db = { ...dbItem(item.path), coverCachePath: '001.webp' };
+    const url = 'data:image/jpeg;base64,readOnly';
+    apiMock.ensureThumbCache.mockResolvedValueOnce(url);
+    expect(await useThumbnailLoader().loadThumbUrl(item, new Map([[pathKey(item.path), db]]))).toBe(url);
+    expect(apiMock.getCoverBase64).not.toHaveBeenCalled();
   });
 
   it('loads the original path when no exact normalized DB path exists', async () => {

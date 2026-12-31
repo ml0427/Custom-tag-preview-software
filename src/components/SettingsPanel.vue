@@ -1,583 +1,308 @@
 <script setup lang="ts">
-import { computed, ref, onMounted } from 'vue';
-import { api, type ItemType } from '../api';
-import { useCategoryManage } from '../composables/useCategoryManage';
-import { useThemeStore, type ThemeId } from '../stores/themeStore';
-import { FONT_SIZE_PX, useFontSizeStore, type FontSize } from '../stores/fontSizeStore';
-import { useToast } from '../composables/useToast';
-import { useTags } from '../composables/useTags';
-import CategoryEditor from './CategoryEditor.vue';
-import { useAppUpdater } from '../composables/useAppUpdater';
+import { computed, nextTick, onMounted, ref } from 'vue'
+import { open } from '@tauri-apps/plugin-dialog'
+import { api } from '../api'
+import { useAppUpdater } from '../composables/useAppUpdater'
+import { preferences } from '../composables/useExplorer'
+import { useToast } from '../composables/useToast'
+import SettingsIcon from './SettingsIcon.vue'
+import SettingsSwitch from './SettingsSwitch.vue'
 
+const { show, confirm } = useToast()
 const {
-  currentVersion, availableVersion, autoCheck, status: updateStatus,
-  statusText: updateStatusText, errorMessage: updateError, busy: updateBusy,
-  checkForUpdates, setAutoCheck, showUpdate,
-} = useAppUpdater();
+  currentVersion, availableVersion, autoCheck, status, statusText, errorMessage,
+  busy: updating, setAutoCheck, checkForUpdates, showUpdate,
+} = useAppUpdater()
 
-const props = defineProps<{ initialRuleName?: string }>();
-const emit = defineEmits<{
-  (e: 'categorySaved'): void;
-  (e: 'tagsChanged'): void;
-  (e: 'ruleSelected', name: string): void;
-}>();
+const choosing = ref(false)
+const startup = computed(() =>
+  preferences.startup === 'folder' && !preferences.folder ? 'home' : preferences.startup)
 
-type SettingsSectionId = 'rules' | 'appearance' | 'updates' | 'maintenance' | 'diagnostics';
-
-const {
-  itemTypes, load: loadItemTypes, selected, isNew, saving, form, extInput,
-  selectType, selectFirst, startNew, addRule, removeRule, addExt, removeExt, save, deleteType,
-} = useCategoryManage();
-const themeStore = useThemeStore();
-const fontSizeStore = useFontSizeStore();
-const { show: showToast, confirm: confirmDialog } = useToast();
-const { loadTags } = useTags();
-
-const activeSection = ref<SettingsSectionId>('rules');
-const rulesReady = ref(false);
-const rulesLoadError = ref('');
-
-const selectRuleSet = (type: ItemType) => {
-  if (isNew.value || selected.value?.id !== type.id) selectType(type);
-  activeSection.value = 'rules';
-  emit('ruleSelected', type.name);
-};
-const createRuleSet = () => {
-  if (!isNew.value) startNew();
-  activeSection.value = 'rules';
-};
-const saveRuleSet = async () => {
-  if (await save()) {
-    emit('categorySaved');
-    if (selected.value) emit('ruleSelected', selected.value.name);
-  }
-};
-const deleteRuleSet = async () => {
-  if (!selected.value || saving.value) return;
-  if (await deleteType(selected.value)) {
-    emit('categorySaved');
-    emit('ruleSelected', selected.value?.name ?? '');
-  }
-};
-
-const isDeletingEmptyTags = ref(false);
-
-const handleDeleteEmptyTags = async () => {
-  if (!await confirmDialog('確定刪除所有沒有資料的標籤？此操作不會刪除漫畫或資料夾。')) return;
-  isDeletingEmptyTags.value = true;
+async function chooseFolder() {
+  if (choosing.value) return
+  choosing.value = true
   try {
-    const deleted = await api.deleteEmptyTags();
-    await loadTags();
-    emit('tagsChanged');
-    showToast(`已刪除 ${deleted} 個空標籤`, 'success');
-  } catch (e) {
-    showToast(`刪除失敗：${e}`, 'error');
-  } finally {
-    isDeletingEmptyTags.value = false;
-  }
-};
-
-const debugMode = ref(false);
-const debugLogPath = ref('');
-
-const onToggleDebug = async () => {
-  try {
-    await api.setDebugMode(debugMode.value);
-    showToast(debugMode.value ? 'Debug 模式已開啟' : 'Debug 模式已關閉', 'success');
-  } catch (e) {
-    debugMode.value = !debugMode.value;
-    showToast(`設定失敗：${e}`, 'error');
-  }
-};
-
-const onOpenDebugLog = async () => {
-  try {
-    await api.openDebugLog();
-  } catch (e) {
-    showToast(`開啟日誌失敗：${e}`, 'error');
-  }
-};
-
-const onClearDebugLog = async () => {
-  if (!await confirmDialog('確定要清空 debug 日誌嗎？')) return;
-  try {
-    await api.clearDebugLog();
-    showToast('日誌已清空', 'success');
-  } catch (e) {
-    showToast(`清空失敗：${e}`, 'error');
-  }
-};
-
-onMounted(async () => {
-  try {
-    await loadItemTypes();
-    const initial = itemTypes.value.find(type => type.name === props.initialRuleName)
-      ?? itemTypes.value.find(type => type.name === 'comic');
-    if (initial) {
-      selectType(initial);
-      emit('ruleSelected', initial.name);
+    const path = await open({
+      title: '選擇啟動資料夾', directory: true, multiple: false,
+      defaultPath: preferences.folder || undefined,
+    })
+    if (!path) return
+    if (/(^|[\\/])\.ctp([\\/]|$)/i.test(path)) {
+      show('請選擇 .ctp 以外的資料夾。', 'error')
+      return
     }
-    else selectFirst();
-    rulesReady.value = true;
-  } catch (e) {
-    rulesLoadError.value = `無法讀取標籤規則：${String(e)}`;
+    preferences.folder = path
+    preferences.startup = 'folder'
+  } catch (error) {
+    show('無法選擇資料夾：' + String(error), 'error')
+  } finally {
+    choosing.value = false
   }
+}
+
+function changeStartup(event: Event) {
+  const select = event.target as HTMLSelectElement
+  if (select.value === 'folder' && !preferences.folder) {
+    // Keep the original startup mode until a valid folder is returned.
+    select.value = startup.value
+    void chooseFolder()
+  } else if (select.value === 'folder' || select.value === 'restore' || select.value === 'home') {
+    preferences.startup = select.value
+  }
+}
+
+const expanded = ref(false)
+const diagnostics = ref<HTMLElement>()
+const debugMode = ref<boolean>()
+const debugLogPath = ref('')
+const logBusy = ref(false)
+const logError = ref('')
+
+async function loadDiagnostics() {
+  if (logBusy.value) return
+  logBusy.value = true
+  logError.value = ''
   try {
-    const [nextDebugMode, nextDebugLogPath] = await Promise.all([
-      api.getDebugMode(),
-      api.getDebugLogPath(),
-    ]);
-    debugMode.value = nextDebugMode;
-    debugLogPath.value = nextDebugLogPath;
-  } catch (e) {
-    console.error('[SettingsPanel] load settings state failed', e);
+    const [enabled, path] = await Promise.all([api.getDebugMode(), api.getDebugLogPath()])
+    debugMode.value = enabled
+    debugLogPath.value = path
+  } catch (error) {
+    logError.value = '無法載入診斷設定：' + String(error)
+  } finally {
+    logBusy.value = false
   }
-});
+}
+onMounted(loadDiagnostics)
 
-const fontSizes: { id: FontSize; label: string; detail: string }[] = [
-  { id: 'small',  label: '小', detail: '高密度清單' },
-  { id: 'medium', label: '中', detail: '平衡閱讀' },
-  { id: 'large',  label: '大', detail: '遠距觀看' },
-];
+async function toggleDiagnostics() {
+  expanded.value = !expanded.value
+  if (expanded.value) {
+    await nextTick()
+    diagnostics.value?.scrollIntoView({ block: 'nearest' })
+  }
+}
 
-const themes: { id: ThemeId; label: string; detail: string; color: string }[] = [
-  { id: 'light', label: 'Light · 清爽', detail: '淺色畫布，適合長時間整理', color: '#315fc7' },
-  { id: 'dark', label: 'Dark · 深色', detail: '深色畫布，降低環境光干擾', color: '#a5beff' },
-  { id: 'obsidian', label: 'Obsidian · 琥珀', detail: '原有配色：深黑與琥珀金', color: '#d8a646' },
-  { id: 'forge', label: 'Forge · 工業橘', detail: '原有配色：深灰與亮橘', color: '#ff6b35' },
-  { id: 'parchment', label: 'Parchment · 暖紙色', detail: '原有配色：米色與磚紅', color: '#b0431e' },
-  { id: 'phosphor', label: 'Phosphor · 螢光綠', detail: '原有配色：黑底與終端機綠', color: '#00ff41' },
-];
+async function changeDebugMode(enabled: boolean) {
+  if (logBusy.value || debugMode.value === undefined) return
+  logBusy.value = true
+  try {
+    await api.setDebugMode(enabled)
+    debugMode.value = enabled
+  } catch (error) {
+    show('無法變更除錯模式：' + String(error), 'error')
+  } finally {
+    logBusy.value = false
+  }
+}
 
-const settingsSections: { id: SettingsSectionId; label: string; title: string; description: string }[] = [
-  {
-    id: 'appearance',
-    label: '外觀',
-    title: '外觀與閱讀密度',
-    description: '調整字型大小與主題，讓資料整理介面符合你的工作距離。',
-  },
-  {
-    id: 'updates', label: '程式更新', title: '程式更新',
-    description: '檢查新版本，設定是否在啟動時通知。',
-  },
-  {
-    id: 'maintenance', label: '資料清理', title: '資料清理',
-    description: '整理沒有使用的標籤。',
-  },
-  {
-    id: 'diagnostics', label: '診斷日誌', title: '診斷日誌',
-    description: '查看與管理除錯日誌。介面語言：繁體中文。',
-  },
-];
-
-const currentSection = computed(() => settingsSections.find(section => section.id === activeSection.value) ?? settingsSections[0]);
+async function logAction(action: 'open' | 'clear') {
+  if (logBusy.value) return
+  logBusy.value = true
+  try {
+    if (action === 'open') await api.openDebugLog()
+    else if (await confirm('確定要清空診斷日誌嗎？此操作無法復原。', {
+      confirmLabel: '清空', cancelLabel: '取消',
+    })) {
+      await api.clearDebugLog()
+      show('已清空診斷日誌。', 'success')
+    }
+  } catch (error) {
+    show((action === 'open' ? '開啟日誌失敗：' : '清空日誌失敗：') + String(error), 'error')
+  } finally {
+    logBusy.value = false
+  }
+}
 </script>
 
 <template>
-  <div class="settings-panel page-shell">
-    <header class="settings-header">
-      <h1 class="page-title">設定</h1>
-    </header>
-
-    <div class="settings-shell">
-      <nav class="settings-rail" aria-label="設定分類">
-        <span class="nav-group-label">標籤規則</span>
-        <span v-if="rulesReady && !itemTypes.length" class="nav-group-label" role="status">尚無規則集</span>
-        <button
-          v-for="type in itemTypes"
-          :key="type.id"
-          type="button"
-          class="rail-item rule-nav-item"
-          :class="{ active: activeSection === 'rules' && !isNew && selected?.id === type.id }"
-          :aria-current="activeSection === 'rules' && !isNew && selected?.id === type.id ? 'page' : undefined"
-          :disabled="saving"
-          @click="selectRuleSet(type)"
-        >
-          <span class="rule-nav-icon" :style="{ color: type.color ?? undefined }">{{ type.icon }}</span>
-          <span class="rule-nav-name">{{ type.displayName }}</span>
-          <span class="rule-nav-count">{{ type.tagRules.length }}</span>
-        </button>
-        <button type="button" class="rail-item add-rule-set" :class="{ active: activeSection === 'rules' && isNew }" :disabled="saving" @click="createRuleSet">
-          ＋ 新增規則集
-        </button>
-        <span class="nav-group-label program-group">程式設定</span>
-        <button
-          v-for="section in settingsSections"
-          :key="section.id"
-          type="button"
-          class="rail-item"
-          :class="{ active: activeSection === section.id }"
-          :aria-current="activeSection === section.id ? 'page' : undefined"
-          @click="activeSection = section.id"
-        >
-          {{ section.label }}
-        </button>
-      </nav>
-
-      <main class="settings-content">
-        <div v-if="activeSection !== 'rules'" class="section-intro">
-          <h3>{{ currentSection.title }}</h3>
-          <p>{{ currentSection.description }}</p>
+  <div class="settings-scroll">
+    <main>
+      <h1>設定</h1>
+      <section aria-labelledby="startup-heading">
+        <h2 id="startup-heading">啟動與視窗</h2>
+        <div class="row wide" :class="{ attached: startup === 'folder' }">
+          <SettingsIcon name="home" />
+          <div class="copy">
+            <label for="startup" class="name">啟動時開啟</label>
+            <span class="sub">選擇開啟覽得找時要顯示的內容</span>
+          </div>
+          <div class="select">
+            <select id="startup" :value="startup" :disabled="choosing" @change="changeStartup">
+              <option value="home">首頁</option>
+              <option value="restore">上次的視窗與分頁</option>
+              <option value="folder">指定資料夾</option>
+            </select>
+            <SettingsIcon name="down" />
+          </div>
         </div>
+        <div v-if="startup === 'folder'" class="extra">
+          <div class="row wide">
+            <SettingsIcon name="folder" />
+            <div class="copy">
+              <span class="name path" :title="preferences.folder">{{ preferences.folder }}</span>
+            </div>
+            <button type="button" class="action" :disabled="choosing" @click="chooseFolder">選擇資料夾</button>
+          </div>
+        </div>
+        <div class="row">
+          <SettingsIcon name="windows" />
+          <div class="copy">
+            <span id="bounds-label" class="name">記住視窗位置與大小</span>
+            <span class="sub">下次開啟時，沿用上次關閉時的視窗配置</span>
+          </div>
+          <SettingsSwitch labelled-by="bounds-label" :checked="preferences.rememberBounds"
+            @change="preferences.rememberBounds = $event" />
+        </div>
+      </section>
 
-        <section v-show="activeSection === 'rules'" class="rule-settings" aria-label="標籤規則編輯">
-          <p v-if="rulesLoadError" role="alert">{{ rulesLoadError }}</p>
-          <p v-else-if="!rulesReady" role="status">載入標籤規則中…</p>
-          <CategoryEditor
-            v-else
-            :key="isNew ? 'new' : selected?.name"
-            :isNew="isNew"
-            :saving="saving"
-            :form="form"
-            v-model:extInput="extInput"
-            @addExt="addExt"
-            @removeExt="removeExt"
-            @addRule="addRule"
-            @removeRule="removeRule"
-            @save="saveRuleSet"
-          >
-            <template #actions>
-              <button v-if="selected && !isNew" type="button" class="secondary-action danger-action" :disabled="saving" @click="deleteRuleSet">
-                刪除規則集
-              </button>
-            </template>
-          </CategoryEditor>
-        </section>
-
-        <section v-if="activeSection === 'appearance'" class="card-grid">
-          <article class="settings-card">
-            <div class="card-header">
-              <div>
-                <h4>字型大小</h4>
-              </div>
+      <section aria-labelledby="updates-heading">
+        <h2 id="updates-heading">程式更新</h2>
+        <div class="row wide">
+          <SettingsIcon name="update" />
+          <div class="copy">
+            <span class="name">覽得找</span>
+            <div role="status" aria-live="polite">
+              <span v-if="currentVersion" class="sub">目前版本 {{ currentVersion }}</span>
+              <span v-if="status !== 'idle'" class="sub">{{ statusText }}</span>
             </div>
-            <div class="density-options" role="group" aria-label="字型大小">
-              <button
-                v-for="size in fontSizes"
-                :key="size.id"
-                type="button"
-                class="density-option"
-                :class="{ active: fontSizeStore.current === size.id }"
-                :aria-pressed="fontSizeStore.current === size.id"
-                @click="fontSizeStore.setFontSize(size.id)"
-              >
-                <span class="density-heading">
-                  <span class="density-label">{{ size.label }}</span>
-                  <span class="density-pixels">{{ FONT_SIZE_PX[size.id] }}</span>
-                </span>
-                <span class="density-sample" :style="{ fontSize: FONT_SIZE_PX[size.id] }">漫畫標籤 Aa</span>
-                <span class="density-detail">{{ size.detail }}</span>
-              </button>
-            </div>
-          </article>
-
-          <article class="settings-card">
-            <div class="card-header">
-              <div>
-                <h4>主題風格</h4>
-              </div>
-            </div>
-            <div class="theme-grid">
-              <button
-                v-for="theme in themes"
-                :key="theme.id"
-                type="button"
-                class="theme-card"
-                :class="{ active: themeStore.current === theme.id }"
-                :aria-pressed="themeStore.current === theme.id"
-                @click="themeStore.setTheme(theme.id)"
-              >
-                <span class="theme-swatch" :style="{ background: theme.color }"></span>
-                <span class="theme-copy">
-                  <span class="theme-label">{{ theme.label }}</span>
-                  <span class="theme-detail">{{ theme.detail }}</span>
-                </span>
-                <span v-if="themeStore.current === theme.id" class="theme-check">✓</span>
-              </button>
-            </div>
-          </article>
-        </section>
-
-        <section v-else-if="activeSection === 'updates'" class="card-grid">
-          <article class="settings-card">
-            <div class="card-header">
-              <div>
-                <h4>自動更新</h4>
-              </div>
-              <span v-if="currentVersion" class="status-pill">v{{ currentVersion }}</span>
-            </div>
-            <label class="debug-toggle">
-              <input type="checkbox" :checked="autoCheck" @change="setAutoCheck(($event.target as HTMLInputElement).checked)" />
-              <span>
-                <strong>啟動時檢查更新</strong>
-                <small>有新版時通知，確認後自動下載、安裝並重新開啟。</small>
-              </span>
-            </label>
-            <p class="card-copy" role="status" aria-live="polite">{{ updateStatusText }}</p>
-            <p v-if="updateError" class="card-copy" role="alert">{{ updateError }}</p>
-            <div class="button-row">
-              <button type="button" class="secondary-action" :disabled="updateBusy || updateStatus === 'unsupported' || updateStatus === 'restart-required'" @click="checkForUpdates()">
-                {{ updateStatus === 'checking' ? '檢查中…' : '檢查更新' }}
-              </button>
-              <button v-if="availableVersion" type="button" class="primary-action" :disabled="updateBusy" @click="showUpdate">
-                {{ updateStatus === 'restart-required' ? '重新開啟程式' : `查看 v${availableVersion} 更新` }}
-              </button>
-            </div>
-          </article>
-        </section>
-        <section v-else-if="activeSection === 'maintenance'" class="card-grid">
-          <article class="settings-card">
-            <h4>清理空標籤</h4>
-            <p class="card-copy">移除沒有連到任何檔案或資料夾的標籤。</p>
-            <button type="button" class="secondary-action danger-action" :disabled="isDeletingEmptyTags" @click="handleDeleteEmptyTags">
-              {{ isDeletingEmptyTags ? '刪除中...' : '刪除空標籤' }}
+            <span v-if="errorMessage" class="sub error" role="alert">{{ errorMessage }}</span>
+          </div>
+          <div class="actions">
+            <button v-if="status !== 'restart-required'" class="action" type="button"
+              :class="{ primary: !availableVersion }" :disabled="updating || status === 'unsupported'"
+              @click="checkForUpdates()">{{ status === 'checking' ? '檢查中…' : '檢查更新' }}</button>
+            <button v-if="availableVersion" class="action primary" type="button"
+              :disabled="updating" @click="showUpdate">
+              {{ status === 'restart-required' ? '重新開啟程式' : '查看 v' + availableVersion + ' 更新' }}
             </button>
-          </article>
-        </section>
-        <section v-else-if="activeSection === 'diagnostics'" class="card-grid">
-          <article class="settings-card">
-            <div class="card-header">
-              <div>
-                <h4>Debug 模式</h4>
-              </div>
-              <span class="status-pill" :class="{ active: debugMode }">{{ debugMode ? '已開啟' : '已關閉' }}</span>
-            </div>
-            <label class="debug-toggle">
-              <input type="checkbox" v-model="debugMode" @change="onToggleDebug" />
-              <span>
-                <strong>啟用 debug log</strong>
-                <small>關鍵 mutation 操作會寫入日誌檔，方便追查資料異常。</small>
-              </span>
-            </label>
-            <div class="log-path-card">
-              <span class="field-label">日誌路徑</span>
-              <span class="debug-path" :title="debugLogPath">{{ debugLogPath || '—' }}</span>
-            </div>
-            <div class="button-row">
-              <button type="button" class="secondary-action" @click="onOpenDebugLog">開啟日誌</button>
-              <button type="button" class="secondary-action danger-action" @click="onClearDebugLog">清空日誌</button>
-            </div>
-          </article>
-        </section>
-      </main>
-    </div>
-  </div>
+          </div>
+        </div>
+        <div class="row">
+          <SettingsIcon name="bell" />
+          <div class="copy">
+            <span id="auto-label" class="name">啟動時檢查更新</span>
+            <span class="sub">有新版本時通知我，確認後再下載並安裝</span>
+          </div>
+          <SettingsSwitch labelled-by="auto-label" :checked="autoCheck" @change="setAutoCheck" />
+        </div>
+      </section>
 
+      <section aria-labelledby="advanced-heading">
+        <h2 id="advanced-heading">進階</h2>
+        <button type="button" class="row expand" :class="{ attached: expanded }" :aria-expanded="expanded"
+          aria-controls="diagnostics" @click="toggleDiagnostics">
+          <SettingsIcon name="log" />
+          <span class="copy">
+            <span class="name">診斷日誌</span>
+            <span class="sub">{{ debugMode ? '除錯模式已開啟' : '啟用除錯模式、開啟或清空日誌' }}</span>
+          </span>
+          <SettingsIcon name="down" />
+        </button>
+        <div v-show="expanded" id="diagnostics" ref="diagnostics" class="extra">
+          <div v-if="logError" class="row">
+            <p role="alert" class="copy sub error">{{ logError }}</p>
+            <button class="action" type="button" :disabled="logBusy" @click="loadDiagnostics">重試</button>
+          </div>
+          <div v-else class="row">
+            <div class="copy">
+              <span id="debug-label" class="name">除錯模式</span>
+              <span class="sub">記錄縮圖快取等診斷資訊，協助排查問題</span>
+            </div>
+            <SettingsSwitch labelled-by="debug-label" :checked="!!debugMode"
+              :disabled="logBusy || debugMode === undefined" @change="changeDebugMode" />
+          </div>
+          <div class="row wide">
+            <div class="copy">
+              <span class="name">日誌檔案</span>
+              <span class="sub path" :title="debugLogPath">{{ debugLogPath || 'debug.log' }}</span>
+            </div>
+            <div class="actions">
+              <button type="button" class="action" :disabled="logBusy" @click="logAction('open')">開啟日誌</button>
+              <button type="button" class="action" :disabled="logBusy" @click="logAction('clear')">清空日誌</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
 </template>
 
 <style scoped>
-.settings-panel {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  overflow: hidden;
-}
+.settings-scroll {
+  --soft-border: color-mix(in srgb, var(--content-primary) 8%, transparent);
+  --row-border: color-mix(in srgb, var(--content-primary) 5%, transparent);
+  --control-surface: color-mix(in srgb, var(--surface-raised) 93%, var(--content-primary));
+  --attached-surface: color-mix(in srgb, var(--surface-panel) 64%, var(--surface-canvas));
 
-.settings-header {
-  flex-shrink: 0;
-  padding: 16px 24px;
-  border-bottom: 1px solid var(--line-default);
-}
-
-.page-title {
-  margin: 3px 0 2px;
-  color: var(--content-primary);
-  font-family: var(--font-sans);
-  font-size: 21px;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-  line-height: 1.1;
-}
-
-.page-copy {
-  margin-top: 6px;
-  color: var(--content-secondary);
-  font-size: 0.78rem;
-  line-height: 1.5;
-}
-
-.settings-shell {
-  display: flex;
-  flex-direction: row;
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.settings-rail {
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-  gap: 3px;
-  width: clamp(148px, 18vw, 220px);
-  padding: 18px 12px;
-  border-right: 1px solid var(--line-default);
-  overflow-y: auto;
-}
-
-.rail-item {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  flex-shrink: 0;
-  min-height: 42px;
   width: 100%;
-  padding: 9px 10px;
-  border: none;
-  border-left: 2px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--content-secondary);
-  font-size: 0.82rem;
-  font-weight: 500;
-  text-align: left;
-}
-
-.rail-item:hover { color: var(--content-primary); background: var(--surface-hover); }
-.rail-item.active { border-left-color: var(--accent); color: var(--accent); background: var(--accent-bg-subtle); font-weight: 600; }
-.rail-item:disabled { opacity: 0.45; cursor: wait; }
-.rail-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.nav-group-label { padding: 0 12px 8px; color: var(--content-muted); font-size: 0.73rem; }
-.program-group { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line-default); }
-.rule-nav-icon { flex-shrink: 0; width: 20px; text-align: center; }
-.rule-nav-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.rule-nav-count { color: var(--content-muted); font-size: 0.72rem; font-weight: 400; }
-.add-rule-set { font-size: 0.76rem; }
-.rule-settings { max-width: 920px; }
-.rule-settings :deep(.type-form) { overflow: visible; padding: 0; }
-
-.settings-content {
-  flex: 1;
   min-height: 0;
-  min-width: 0;
-  padding: 20px 24px 32px;
-  overflow-y: auto;
-  scrollbar-gutter: stable;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  background: var(--surface-canvas);
+  color: var(--content-primary);
+  line-height: 1.45;
 }
-
-.section-intro,
-.card-grid { max-width: 920px; }
-.section-intro { margin-bottom: 16px; }
-.section-intro h3 { margin: 0; font-size: 1rem; font-weight: 600; }
-.section-intro p { margin-top: 4px; font-size: 0.8rem; }
-
-.section-intro p,
-.card-copy,
-.field-hint { color: var(--content-secondary); line-height: 1.6; }
-
-.card-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
-.settings-card {
+main { max-width: 1060px; margin: 0 auto; padding: 25px clamp(20px, 4.1vw, 44px) 34px; }
+h1 { font-size: 1.8rem; line-height: 1.3; font-weight: 650; margin-bottom: 24px; }
+section + section { margin-top: 26px; }
+h2 { font-size: 0.98rem; font-weight: 600; margin-bottom: 9px; }
+button, select { color: inherit; font: inherit; cursor: pointer; }
+.row {
   display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-  padding: 18px 20px;
-  border: 1px solid var(--line-default);
-  border-radius: var(--radius-md);
-  background: var(--surface-panel);
-}
-
-.card-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
-.card-header > div,
-.theme-copy,
-.debug-toggle span { min-width: 0; }
-.settings-card h4 { margin: 0; color: var(--content-primary); font-size: 0.9rem; font-weight: 600; }
-.card-copy { margin: 0; font-size: 0.8rem; }
-
-.card-count,
-.status-pill {
-  display: inline-flex;
   align-items: center;
-  flex-shrink: 0;
-  padding: 2px 8px;
-  border-radius: var(--radius-sm);
-  background: var(--surface-hover);
-  color: var(--content-secondary);
-  font-size: 0.72rem;
+  gap: 18px;
+  background: var(--surface-panel);
+  border: 1px solid var(--row-border);
+  border-radius: 5px;
+  padding: 14px 20px;
+  min-height: 76px;
+  width: 100%;
+  text-align: left;
+  box-shadow: var(--shadow-sm);
+}
+.copy { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.name { display: block; font-size: 0.96rem; font-weight: 450; }
+.sub { display: block; color: var(--content-secondary); font-size: 0.81rem; line-height: 1.5; margin-top: 3px; }
+.path { user-select: text; }
+.error { color: var(--color-danger); }
+.actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 55%; }
+.action, select {
+  min-height: 34px;
+  border-radius: 5px;
+  background: var(--control-surface);
+  border: 1px solid var(--soft-border);
+  box-shadow: var(--shadow-sm);
+  padding: 6px 16px;
+  font-size: 0.88rem;
+  line-height: 1.4;
   white-space: nowrap;
 }
-.status-pill.active { background: var(--accent-bg-subtle); color: var(--accent); }
-.stat-row,
-.button-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
-.stat-row { gap: 16px; color: var(--content-secondary); font-size: 0.76rem; }
-.stat-row strong { color: var(--content-primary); font-weight: 600; }
-
-.settings-card > button { align-self: flex-start; }
-.primary-action,
-.secondary-action {
-  min-height: 34px;
-  padding: 7px 12px;
-  border: 1px solid var(--line-default);
-  border-radius: var(--radius-md);
-  font-size: 0.8rem;
-  font-weight: 500;
-  line-height: 1.4;
-}
-.primary-action { border-color: var(--accent); background: var(--accent); color: var(--text-on-accent); }
-.secondary-action { background: var(--surface-panel); color: var(--content-primary); }
-.primary-action:disabled,
-.secondary-action:disabled { opacity: 0.45; cursor: not-allowed; }
-.primary-action:hover:not(:disabled) { background: var(--accent-hover); }
-.secondary-action:hover:not(:disabled) { border-color: var(--line-strong); background: var(--surface-hover); }
-.danger-action { color: var(--color-danger); }
-.danger-action:hover:not(:disabled) { border-color: var(--color-danger); background: var(--color-danger-bg-subtle); }
-
-.density-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.density-option,
-.theme-card {
-  min-width: 0;
-  border: 1px solid var(--line-default);
-  border-radius: var(--radius-md);
-  background: var(--surface-panel);
-  color: var(--content-secondary);
-  text-align: left;
-}
-.density-option { display: flex; flex-direction: column; gap: 8px; padding: 12px; }
-.theme-card { display: flex; align-items: center; gap: 10px; padding: 12px; }
-.density-option:hover,
-.theme-card:hover { border-color: var(--line-strong); }
-.density-option.active,
-.theme-card.active { border-color: var(--accent-border); background: var(--accent-bg-subtle); }
-.density-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; width: 100%; }
-.density-label { color: var(--content-primary); font-size: 0.8rem; font-weight: 600; }
-.density-pixels { color: var(--content-muted); font-size: 0.7rem; }
-.density-sample { display: block; min-height: 29px; color: var(--content-primary); line-height: 1.6; }
-.density-detail,
-.theme-detail { color: var(--content-secondary); font-size: 0.73rem; line-height: 1.5; }
-.theme-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.theme-swatch { width: 18px; height: 18px; flex-shrink: 0; border-radius: 50%; }
-.theme-copy { display: flex; flex-direction: column; flex: 1; gap: 3px; }
-.theme-label { color: var(--content-primary); font-size: 0.8rem; font-weight: 600; overflow-wrap: anywhere; }
-.theme-check { flex-shrink: 0; color: var(--accent); font-weight: 700; }
-
-.field-stack { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.field-control {
-  width: min(220px, 100%);
-  min-height: 34px;
-  padding: 7px 10px;
-  border: 1px solid var(--line-default);
-  border-radius: var(--radius-md);
-  background: var(--surface-input);
-  color: var(--content-secondary);
-  font-size: 0.8rem;
-}
-.field-hint { font-size: 0.75rem; }
-.debug-toggle { display: flex; align-items: flex-start; gap: 10px; min-width: 0; color: var(--content-primary); cursor: pointer; }
-.debug-toggle input[type="checkbox"] { flex-shrink: 0; width: 16px; height: 16px; margin-top: 2px; accent-color: var(--accent); cursor: pointer; }
-.debug-toggle strong { display: block; font-size: 0.8rem; font-weight: 500; }
-.debug-toggle small { display: block; margin-top: 3px; color: var(--content-secondary); font-size: 0.75rem; line-height: 1.5; }
-.log-path-card { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-hover); }
-.field-label { color: var(--content-muted); font-size: 0.72rem; }
-.debug-path { min-width: 0; color: var(--content-secondary); font-family: var(--font-mono); font-size: 0.72rem; overflow-wrap: anywhere; }
-
-@media (max-width: 600px) {
-  .settings-rail { padding: 14px 6px; }
-  .settings-content { padding: 16px 12px 24px; }
-  .settings-card { padding: 16px; }
-  .theme-grid { grid-template-columns: minmax(0, 1fr); }
-}
-
-@media (max-width: 420px) {
-  .density-options { grid-template-columns: minmax(0, 1fr); }
+.primary { background: var(--accent); color: var(--text-on-accent); font-weight: 550; }
+.select { position: relative; flex: none; }
+select { appearance: none; min-width: 14.8em; padding: 6px 36px 6px 13px; width: 100%; }
+button:disabled, select:disabled { cursor: default; opacity: 0.52; }
+button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.select svg { position: absolute; pointer-events: none; right: 12px; width: 15px; top: 50%; transform: translateY(-50%); }
+option { background: var(--surface-panel); color: var(--content-primary); }
+.expand svg:last-child { width: 17px; height: 17px; }
+.expand[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+.attached { border-radius: 5px 5px 0 0; }
+.extra { background: var(--attached-surface); border-radius: 0 0 5px 5px; }
+.extra .row { border: none; border-top: 1px solid var(--soft-border); border-radius: 0; min-height: 60px; padding-left: 60px; background: transparent; box-shadow: none; }
+.extra + .row, section > .row + .row { margin-top: 4px; }
+.action:hover:not(:disabled), select:hover:not(:disabled), .expand:hover { background: var(--surface-hover); }
+.primary:hover:not(:disabled) { background: var(--accent-hover); }
+@media (max-width: 630px) {
+  main { padding: 20px 14px 26px; }
+  .row { gap: 12px; padding: 12px 14px; }
+  .extra .row { padding-left: 16px; }
+  .wide { flex-wrap: wrap; }
+  .wide .copy { min-width: calc(100% - 40px); }
+  .wide .select, .wide > .actions { margin-left: 34px; max-width: 100%; }
+  .wide .select { flex: 1; min-width: 0; }
+  .wide select { min-width: 0; }
+  .action { padding-inline: 12px; }
 }
 </style>

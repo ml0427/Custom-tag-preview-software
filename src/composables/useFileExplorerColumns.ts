@@ -1,38 +1,28 @@
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
+import type { View } from '../utils/explorer';
 
-const STORAGE_KEY = 'gallery-col-visibility';
-const DEFAULT_COLUMNS = ['thumb', 'tags', 'size', 'date'];
-
-const loadStoredColumns = () => {
-  const storedCols = localStorage.getItem(STORAGE_KEY);
-  if (!storedCols) return DEFAULT_COLUMNS;
-
-  try {
-    const parsed = JSON.parse(storedCols);
-    return Array.isArray(parsed) ? parsed : DEFAULT_COLUMNS;
-  } catch {
-    return DEFAULT_COLUMNS;
-  }
-};
-
-export function useFileExplorerColumns() {
-  const visibleCols = reactive(new Set<string>(loadStoredColumns()));
+export function useFileExplorerColumns(view: () => View) {
+  const visibleCols = computed(() => new Set(view().columns));
   const colPickerOpen = ref(false);
   const colPickerRef = ref<HTMLElement | null>(null);
 
   const toggleCol = (col: string) => {
-    if (visibleCols.has(col)) visibleCols.delete(col);
-    else visibleCols.add(col);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify([...visibleCols]));
+    const next = new Set(visibleCols.value);
+    if (!next.delete(col)) next.add(col);
+    view().columns = [...next];
   };
-
-  const colCount = computed(() =>
-    2 +
-    (visibleCols.has('thumb') ? 1 : 0) +
-    (visibleCols.has('tags') ? 1 : 0) +
-    (visibleCols.has('size') ? 1 : 0) +
-    (visibleCols.has('date') ? 1 : 0)
-  );
+  const colCount = computed(() => 2 + visibleCols.value.size);
+  const resize = (event: PointerEvent, column: string) => {
+    const handle = event.currentTarget as HTMLElement;
+    const start = event.clientX;
+    const width = handle.parentElement!.offsetWidth;
+    handle.setPointerCapture(event.pointerId);
+    handle.onpointermove = e => {
+      view().widths[column] = Math.min(900,Math.max(50,width + e.clientX - start));
+    };
+    handle.onlostpointercapture = () => { handle.onpointermove = null };
+  };
+  const width = (col: string) => view().widths[col] ? { width: view().widths[col] + 'px' } : {};
 
   const onDocClick = (e: MouseEvent) => {
     if (colPickerOpen.value && colPickerRef.value && !colPickerRef.value.contains(e.target as Node)) {
@@ -44,7 +34,7 @@ export function useFileExplorerColumns() {
   onUnmounted(() => document.removeEventListener('click', onDocClick));
 
   return {
-    visibleCols,
+    visibleCols, resize, width,
     colPickerOpen,
     colPickerRef,
     toggleCol,

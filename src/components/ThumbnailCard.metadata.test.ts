@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { createSSRApp } from 'vue';
+import { renderToString } from '@vue/server-renderer';
+import { describe, expect, it, vi } from 'vitest';
 
 describe('ThumbnailCard metadata badges', () => {
   const source = readFileSync(new URL('./ThumbnailCard.vue', import.meta.url), 'utf8');
@@ -10,10 +12,22 @@ describe('ThumbnailCard metadata badges', () => {
     expect(source).toContain('{{ pageCount }} 頁');
   });
 
-  it('renders the open count only when frequent mode asks for it', () => {
-    expect(source).toContain('showOpenCount?: boolean');
-    expect(source).toContain('openCount?: number');
-    expect(source).toContain('showOpenCount && openCount && openCount > 0');
-    expect(source).toContain('使用 {{ openCount }} 次');
+  it('only displays a nonzero frequent count when requested in standard view', async () => {
+    vi.stubGlobal('localStorage', { getItem: () => null });
+    try {
+      const { default: ThumbnailCard } = await import('./ThumbnailCard.vue');
+      const render = (showOpenCount: boolean, openCount?: number) =>
+        renderToString(createSSRApp(ThumbnailCard, {
+          item: { name:'note.txt', path:'D:/note.txt', isDir:false, fileSize:2, extension:'txt', modifiedTime:null },
+          showOpenCount, openCount, isSelected:false, density:'standard', layout:'medium',
+          showCover:false, coverUrl:null, icon:'', typeLabel:'TXT', typeColor:null,
+        }));
+      expect(await render(true, 5)).toContain('5 次');
+      expect(await render(false, 5)).not.toContain('5 次');
+      expect(await render(true, 0)).not.toContain('frequent-count');
+      expect(await render(true)).not.toContain('frequent-count');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

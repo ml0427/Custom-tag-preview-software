@@ -1,40 +1,28 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ScanPreviewItem, TagRuleInput } from '../api';
-import { applyReviewedScanPlan, scanPlanHasChanges } from './scanPlan';
+import type { FolderRulePreset, ItemType } from '../api';
+import { invoke } from '@tauri-apps/api/core';
+import { boundType, ruleChoice, saveRules } from './scanPlan';
 
-describe('applyReviewedScanPlan', () => {
-  it('recognizes whether a plan changes anything', () => {
-    const unchanged: ScanPreviewItem = {
-      path: 'C:/Library/book.zip', name: 'book.zip', isDir: false,
-      proposedTags: ['comic'], addedTags: [], removedTags: [], isNew: false, snapshot: 'snapshot-1',
-    };
-    expect(scanPlanHasChanges([unchanged])).toBe(false);
-    expect(scanPlanHasChanges([{ ...unchanged, addedTags: ['new'] }])).toBe(true);
-    expect(scanPlanHasChanges([{ ...unchanged, isNew: true }])).toBe(true);
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+
+describe('folder rule plan', () => {
+  it('requires both a matching stable id and name when reading assignments from another PC', () => {
+    const type = { id: 8, name: 'comic' } as ItemType;
+    const preset = { presetTypeId: 8, presetName: 'comic' } as FolderRulePreset;
+    expect(boundType([type], preset)).toBe(type);
+    expect(boundType([type], { ...preset, presetName: 'other' })).toBeUndefined();
+    expect(boundType([type], { ...preset, presetTypeId: 7 })).toBeUndefined();
   });
-
-  it('passes the reviewed plan to applyTagScan without saving rules separately', async () => {
-    const expectedPlan: ScanPreviewItem[] = [{
-      path: 'C:/Library/new.zip',
-      name: 'new.zip',
-      isDir: false,
-      proposedTags: ['comic'],
-      addedTags: ['comic'],
-      removedTags: [],
-      isNew: true,
-      snapshot: 'snapshot-1',
-    }];
-    const rules: TagRuleInput[] = [{ name: 'comic', matchType: 'contains', pattern: 'comic', tagName: 'comic' }];
-    const applyTagScan = vi.fn().mockResolvedValue({ added: 1, updated: 0, removed: 0, tagged: 1 });
-    const client = { applyTagScan };
-
-    await expect(applyReviewedScanPlan(client, 'C:/Library', rules, expectedPlan)).resolves.toEqual({
-      added: 1,
-      updated: 0,
-      removed: 0,
-      tagged: 1,
-    });
-    expect(applyTagScan).toHaveBeenCalledWith('C:/Library', rules, expectedPlan);
-    expect(client).not.toHaveProperty('saveTagRules');
+  it('never clears existing labels when no rules apply or processing is deferred', () => {
+    expect(ruleChoice('X:/', 7, false, true, true, false)).toMatchObject({ existing: false, clear: false });
+    expect(ruleChoice('X:/', 7, false, false, true, true)).toMatchObject({ existing: false, clear: false });
+    expect(ruleChoice('X:/', 7, true, true, true, true)).toMatchObject({ existing: true, clear: true, recursive: true });
+  });
+  it('passes the reviewed snapshot if present and allows saving without preview', async () => {
+    const input = ruleChoice('X:/', 7, false, true, false, true);
+    await saveRules(input, { snapshot: 'reviewed', changes: [], files: 4, folders: 1 });
+    expect(invoke).toHaveBeenCalledWith('apply_folder_rules', { input, expected: 'reviewed' });
+    await saveRules(input, null);
+    expect(invoke).toHaveBeenLastCalledWith('apply_folder_rules', { input, expected: null });
   });
 });

@@ -81,47 +81,18 @@ describe('api', () => {
     });
   });
 
-  it('returns add source import counts', async () => {
-    invokeMock.mockResolvedValueOnce({
-      source: { id: 1, path: 'C:/Library', lastSync: null },
-      importedCount: 3,
-    });
-
-    const result = await api.addSource('C:/Library');
-
-    expect(invokeMock).toHaveBeenCalledWith('add_source', { path: 'C:/Library' });
-    expect(result.importedCount).toBe(3);
+  it('passes chosen roots to the background index rebuild without creating sources', async () => {
+    const paths = ['C:/Library', 'D:/收藏'];
+    await api.rebuildIndex(paths, false);
+    expect(invokeMock).toHaveBeenCalledExactlyOnceWith('rebuild_index', { paths, full: false });
   });
 
-  it('returns remove source cleanup counts', async () => {
-    invokeMock.mockResolvedValueOnce({ removedCount: 4 });
-
-    const result = await api.removeSource(1);
-
-    expect(invokeMock).toHaveBeenCalledWith('remove_source', { id: 1 });
-    expect(result.removedCount).toBe(4);
-  });
-
-  it('defaults untrackItem allowMissing to false', async () => {
-    invokeMock.mockResolvedValueOnce(undefined);
-
-    await api.untrackItem('C:/Library/missing.zip');
-
-    expect(invokeMock).toHaveBeenCalledWith('untrack_item', {
-      path: 'C:/Library/missing.zip',
-      allowMissing: false,
-    });
-  });
-
-  it('can request removing a missing tracked item', async () => {
-    invokeMock.mockResolvedValueOnce(undefined);
-
-    await api.untrackItem('C:/Library/missing.zip', { allowMissing: true });
-
-    expect(invokeMock).toHaveBeenCalledWith('untrack_item', {
-      path: 'C:/Library/missing.zip',
-      allowMissing: true,
-    });
+  it('distinguishes a different file from deleting a missing record', async () => {
+    const path = 'C:/Library/book.zip';
+    await api.dismissMove(path);
+    await api.removeMissing(path);
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'dismiss_move', { path });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'remove_missing', { path });
   });
 
   it('defaults trashItem allowMissing to false', async () => {

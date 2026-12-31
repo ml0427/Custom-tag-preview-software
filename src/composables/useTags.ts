@@ -18,16 +18,19 @@ export function useTags() {
     localStorage.setItem(STORAGE_KEY, String(val));
   });
 
+  let latest = 0;
   const loadTags = async () => {
+    const request = ++latest;
     isLoading.value = true;
     try {
       const [tagList, counts] = await Promise.all([api.getTags(), api.getTagCounts()]);
+      if (request !== latest) return;
       tags.value = tagList;
       tagCounts.value = new Map(counts.map(c => [c.id, c.count]));
     } catch {
       showToast('載入標籤失敗', 'error');
     } finally {
-      isLoading.value = false;
+      if (request === latest) isLoading.value = false;
     }
   };
 
@@ -43,8 +46,9 @@ export function useTags() {
     try {
       await api.createTag(name);
       await loadTags();
-    } catch {
-      showToast('建立標籤失敗', 'error');
+    } catch (error) {
+      await loadTags();
+      showToast('建立標籤失敗\n' + String(error), 'error', 10000);
     }
   };
 
@@ -52,8 +56,9 @@ export function useTags() {
     try {
       await api.renameTag(id, name);
       await loadTags();
-    } catch {
-      showToast('重新命名失敗', 'error');
+    } catch (error) {
+      await loadTags();
+      showToast('重新命名失敗\n' + String(error), 'error', 10000);
     }
   };
 
@@ -61,18 +66,9 @@ export function useTags() {
     try {
       await api.deleteTag(id);
       await loadTags();
-    } catch {
-      showToast('刪除標籤失敗', 'error');
-    }
-  };
-
-  const setTagColor = async (id: number, color: string | null) => {
-    try {
-      const updated = await api.setTagColor(id, color);
-      const idx = tags.value.findIndex(t => t.id === id);
-      if (idx !== -1) tags.value[idx] = updated;
-    } catch {
-      showToast('設定顏色失敗', 'error');
+    } catch (error) {
+      await loadTags();
+      showToast('刪除標籤失敗\n' + String(error), 'error', 10000);
     }
   };
 
@@ -87,6 +83,5 @@ export function useTags() {
     createTag,
     renameTag,
     deleteTag,
-    setTagColor,
   };
 }

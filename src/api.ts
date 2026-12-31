@@ -4,11 +4,11 @@ import { invoke } from '@tauri-apps/api/core';
 export interface Tag {
     id: number;
     name: string;
-    color?: string | null;
 }
 
 // Unified Item — replaces Comic + Folder
 export interface Item {
+    managed?: boolean;
     id: number;
     path: string;
     itemType: 'file' | 'folder';
@@ -25,9 +25,11 @@ export interface Item {
     openCount: number;
     importAt: string;
     tags: Tag[];
+    originals?: { id: number; path: string; verified: boolean }[];
 }
 
 export interface FileItem {
+    settling?: boolean;
     name: string;
     path: string;
     isDir: boolean;
@@ -35,21 +37,6 @@ export interface FileItem {
     modifiedTime: string | null;
     modifiedSeconds?: number | null;
     extension: string | null;
-}
-
-export interface Source {
-    id: number;
-    path: string;
-    lastSync: string | null;
-}
-
-export interface AddSourceResult {
-    source: Source;
-    importedCount: number;
-}
-
-export interface RemoveSourceResult {
-    removedCount: number;
 }
 
 export interface Page<T> {
@@ -61,6 +48,7 @@ export interface Page<T> {
 }
 
 export interface DirectoryPage {
+    warnings?: string[];
     content: Item[];
     nextAfterId: number | null;
 }
@@ -70,39 +58,12 @@ export interface TagCount {
     count: number;
 }
 
-export interface TagRule {
-    id: number;
-    name: string;
-    matchType: string;
-    pattern: string;
-    tagName: string;
-}
-
 export interface TagRuleInput {
+    groupId?: number | null;
     name: string;
     matchType: string;
     pattern: string;
     tagName: string;
-}
-
-export interface ScanPreviewItem {
-    path: string;
-    name: string;
-    isDir: boolean;
-    proposedTags: string[];
-    addedTags: string[];
-    removedTags: string[];
-    isNew: boolean;
-    snapshot: string;
-}
-
-export interface ScanResult {
-    message: string;
-    addedCount?: number;
-    added?: number;
-    updated?: number;
-    removed?: number;
-    cancelled: boolean;
 }
 
 export interface TagRuleTestHit {
@@ -111,18 +72,6 @@ export interface TagRuleTestHit {
     pattern: string;
     tags: string[];
     error: string | null;
-}
-
-export interface DuplicateItem extends Item {
-    pathExists: boolean;
-}
-
-export type DuplicateGroupStatus = 'duplicate' | 'moved' | 'mixed';
-
-export interface DuplicateGroup {
-    fingerprint: string;
-    status: DuplicateGroupStatus;
-    items: DuplicateItem[];
 }
 
 export interface ItemType {
@@ -158,12 +107,12 @@ export interface FolderRulePreset {
     fileExtensions: string[];
 }
 
-export interface FolderRulePresetInput {
-    folderItemId: number;
-    presetTypeId: number;
-    applyToSubfolders: boolean;
-    applyToFiles: boolean;
-    fileExtensions: string[];
+export type IndexStatus = 'ok' | 'damaged' | 'partial';
+export interface IndexProgress {
+    folders: number;
+    items: number;
+    errors: string[];
+    cancelled: boolean;
 }
 
 export const api = {
@@ -257,8 +206,8 @@ export const api = {
     },
 
     /// 確保縮圖快取存在（comic-cache:// 的前置作業）
-    async ensureThumbCache(id: number): Promise<void> {
-        await invoke('ensure_thumb_cache', { id });
+    async ensureThumbCache(id: number): Promise<string> {
+        return invoke<string>('ensure_thumb_cache', { id });
     },
 
     // ── Tags ──────────────────────────────────────────────────────────────────
@@ -281,10 +230,6 @@ export const api = {
     async renameTag(id: number, name: string): Promise<Tag> {
         return await invoke<Tag>('rename_tag', { id, name });
     },
-    async setTagColor(id: number, color: string | null): Promise<Tag> {
-        return await invoke<Tag>('set_tag_color', { id, color });
-    },
-
     async mergeTags(sourceId: number, targetId: number): Promise<void> {
         await invoke('merge_tags', { sourceId, targetId });
     },
@@ -297,55 +242,24 @@ export const api = {
         return await invoke<TagCount[]>('get_tag_counts');
     },
 
-    // ── Scan ──────────────────────────────────────────────────────────────────
-    async scanDirectory(path: string): Promise<ScanResult> {
-        return await invoke('scan_directory', { path, confirmFullRescan: true });
-    },
-
-    async incrementalScan(path: string): Promise<ScanResult> {
-        return await invoke('incremental_scan', { path });
-    },
-
-    async cancelScan(): Promise<{ cancelled: boolean }> {
-        return await invoke('cancel_scan');
-    },
-
-    // ── Sources ───────────────────────────────────────────────────────────────
-    async getSources(): Promise<Source[]> {
-        return await invoke<Source[]>('get_sources');
-    },
-
-    async addSource(path: string): Promise<AddSourceResult> {
-        return await invoke<AddSourceResult>('add_source', { path });
-    },
-
-    async removeSource(id: number): Promise<RemoveSourceResult> {
-        return await invoke<RemoveSourceResult>('remove_source', { id });
-    },
-
-    async syncSources(): Promise<{ added: number; updated: number; removed: number; sourceCount: number; errors: string[]; cancelled: boolean }> {
-        return await invoke('sync_sources');
-    },
+    // ── Navigation and the rebuildable search index
+    listDrives: () => invoke<string[]>('list_drives'),
+    legacyTagMap: () => invoke<Record<string, string>>('legacy_tag_map'),
+    indexStatus: () => invoke<IndexStatus>('index_status'),
+    rebuildIndex: (paths: string[], full: boolean) => invoke<IndexProgress>('rebuild_index', { paths, full }),
+    cancelScan: () => invoke('cancel_scan'),
 
     // ── Item-level mutations ──────────────────────────────────────────────────
     async setItemCategory(id: number, category: string): Promise<void> {
         await invoke('set_item_category', { id, category });
     },
 
-    async setItemDisplayName(id: number, name: string): Promise<void> {
-        await invoke('set_item_display_name', { id, name });
-    },
-
-    async setItemNote(id: number, note: string): Promise<void> {
-        await invoke('set_item_note', { id, note });
+    async setItemNote(id: number, note: string, previous?: string): Promise<void> {
+        await invoke('set_item_note', { id, note, previous });
     },
 
     async trashItem(path: string, opts?: { allowMissing?: boolean }): Promise<void> {
         await invoke('trash_item', { path, allowMissing: opts?.allowMissing ?? false });
-    },
-
-    async untrackItem(path: string, opts?: { allowMissing?: boolean }): Promise<void> {
-        await invoke('untrack_item', { path, allowMissing: opts?.allowMissing ?? false });
     },
 
     // ── File system ───────────────────────────────────────────────────────────
@@ -366,17 +280,6 @@ export const api = {
         return await invoke<FileItem[]>('list_dir_files', { path });
     },
 
-    async intakeNewItems(paths: string[], rules: TagRuleInput[]): Promise<{
-        imported: Item[];
-        matches: { path: string; originals: { id: number; path: string; verified: boolean }[] }[];
-    }> {
-        return invoke('intake_new_items', { paths, rules });
-    },
-
-    async indexLocalFingerprints(ids: number[]): Promise<void> {
-        return invoke('index_local_fingerprints', { ids });
-    },
-
     async confirmExternalMove(id: number, path: string): Promise<void> {
         return invoke('confirm_external_move', { id, path });
     },
@@ -385,9 +288,8 @@ export const api = {
         return invoke('accept_external_modification', { path });
     },
 
-    async quickImportItem(path: string, confirmed = false): Promise<Item> {
-        return await invoke<Item>('quick_import_item', { path, confirmed });
-    },
+    dismissMove: (path: string) => invoke<void>('dismiss_move', { path }),
+    removeMissing: (path: string) => invoke<void>('remove_missing', { path }),
 
     async recordItemOpen(path: string): Promise<void> {
         await invoke('record_item_open', { path });
@@ -398,20 +300,8 @@ export const api = {
     },
 
     // ── Tag rules & scan wizard ───────────────────────────────────────────────
-    async getTagRules(): Promise<TagRule[]> {
-        return await invoke<TagRule[]>('get_tag_rules');
-    },
-    async saveTagRules(rules: TagRuleInput[]): Promise<void> {
-        return await invoke('save_tag_rules', { rules });
-    },
     async testTagRules(name: string, rules: TagRuleInput[]): Promise<TagRuleTestHit[]> {
         return await invoke<TagRuleTestHit[]>('test_tag_rules', { name, rules });
-    },
-    async previewTagScan(scopePath: string, rules: TagRuleInput[]): Promise<ScanPreviewItem[]> {
-        return await invoke<ScanPreviewItem[]>('preview_tag_scan', { scopePath, rules });
-    },
-    async applyTagScan(scopePath: string, rules: TagRuleInput[], expectedPlan: ScanPreviewItem[]): Promise<{ added: number; updated: number; removed: number; tagged: number }> {
-        return await invoke('apply_tag_scan', { scopePath, rules, expectedPlan });
     },
     async applyRulesToItem(itemId: number, rules: TagRuleInput[]): Promise<{ added: number; updated: number; removed: number; tagged: number }> {
         return await invoke('apply_rules_to_item', { itemId, rules });
@@ -422,32 +312,8 @@ export const api = {
     },
 
     // ── Folder default rule presets ───────────────────────────────────────────
-    async getFolderRulePresets(): Promise<FolderRulePreset[]> {
-        return await invoke<FolderRulePreset[]>('get_folder_rule_presets');
-    },
-
     async getFolderRulePreset(folderItemId: number): Promise<FolderRulePreset | null> {
         return await invoke<FolderRulePreset | null>('get_folder_rule_preset', { folderItemId });
-    },
-
-    async setFolderRulePreset(input: FolderRulePresetInput): Promise<FolderRulePreset> {
-        return await invoke<FolderRulePreset>('set_folder_rule_preset', { input });
-    },
-
-    async clearFolderRulePreset(folderItemId: number): Promise<void> {
-        await invoke('clear_folder_rule_preset', { folderItemId });
-    },
-
-    // ── Duplicate detection
-    async getDuplicateGroups(): Promise<DuplicateGroup[]> {
-        return await invoke('get_duplicate_groups');
-    },
-    async computeFingerprints(): Promise<number> {
-        return await invoke('compute_fingerprints');
-    },
-
-    async trashVerifiedDuplicates(keepPath: string, paths: string[]): Promise<void> {
-        await invoke('trash_verified_duplicates', { keepPath, paths });
     },
 
     // ── Item Types ────────────────────────────────────────────────────────────

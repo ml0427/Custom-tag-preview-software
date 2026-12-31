@@ -1,5 +1,13 @@
 <script setup lang="ts">
 import { type TagRuleInput } from '../api';
+import { ref, onMounted } from 'vue';
+import { getTagGroups, groupTree } from '../tagGroups';
+import { useToast } from '../composables/useToast';
+const groups = ref<ReturnType<typeof groupTree>>([]);
+onMounted(async () => {
+  try { groups.value = groupTree(await getTagGroups(), true); }
+  catch (e) { useToast().show(String(e), 'error'); }
+});
 
 defineProps<{
   rules: TagRuleInput[];
@@ -19,6 +27,7 @@ const emit = defineEmits<{
       <span>比對方式</span>
       <span>比對字串</span>
       <span>套用標籤</span>
+      <span>目標分組</span>
       <span class="rule-del-spacer"></span>
     </div>
     <div v-for="(rule, i) in rules" :key="i" class="rule-row">
@@ -34,6 +43,12 @@ const emit = defineEmits<{
         class="rule-input"
       />
       <span v-else class="capture-hint">← 自動取括號內文字</span>
+      <select class="rule-select" aria-label="命中後加入分組" :value="rule.groupId ?? ''"
+        @change="rule.groupId = Number(($event.target as HTMLSelectElement).value) || null">
+        <option value="">不指定分組</option>
+        <option v-if="rule.groupId && !groups.some(g => g.id === rule.groupId)" disabled :value="rule.groupId">分組已刪，仍會貼標</option>
+        <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.path }}</option>
+      </select>
       <button class="btn-del" @click="emit('remove', i)">✕</button>
     </div>
     <button class="btn-add-rule" @click="emit('add')">＋ 新增規則</button>
@@ -45,7 +60,7 @@ const emit = defineEmits<{
 .rules-header,
 .rule-row {
   display: grid;
-  grid-template-columns: 2fr 1.5fr 2fr 2fr 32px;
+  grid-template-columns: 2fr 1.5fr 2fr 2fr 2fr 32px;
   gap: 8px;
   align-items: center;
 }

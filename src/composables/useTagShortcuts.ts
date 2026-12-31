@@ -3,8 +3,9 @@ import type { Item, Tag } from '../api';
 import { validTagIds } from '../utils/galleryFilters';
 import { useToast } from './useToast';
 
-const PINNED = 'gallery:pinned-tags';
-const RECENT = 'gallery:recent-tags';
+import { preferenceKey } from '../utils/tagPreferences';
+const PINNED = preferenceKey('gallery:pinned-tags');
+const RECENT = preferenceKey('gallery:recent-tags');
 const pinned = ref<number[]>([]);
 const recent = ref<number[]>([]);
 let loaded = false;
@@ -22,6 +23,12 @@ export function useTagShortcuts() {
   if (!loaded) {
     pinned.value = readIds(PINNED);
     recent.value = readIds(RECENT);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('storage', event => {
+        if (event.key === PINNED) pinned.value = readIds(PINNED);
+        if (event.key === RECENT) recent.value = readIds(RECENT);
+      });
+    }
     loaded = true;
   }
 

@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { api, type FolderRulePreset, type Item, type Tag } from '../api';
+import { api, type Item, type Tag } from '../api';
 import { useItemTypes } from '../composables/useItemTypes';
 import { useTagManager } from '../composables/useTagManager';
 import { useToast } from '../composables/useToast';
 import { useRenameTagSync } from '../composables/useRenameTagSync';
 import { getPreviewEditCapabilities } from '../utils/previewEdit';
+import { folderMode, type Mode } from '../folderPolicy';
+import { parentOf } from '../utils/explorer';
+import ScanWizardModal from './ScanWizardModal.vue';
 import TagEditorField from './TagEditorField.vue';
 
 const props = defineProps<{
@@ -24,6 +27,7 @@ const { itemTypes, load: loadItemTypes, getTypeConfig } = useItemTypes();
 
 const editName = ref('');
 const editNote = ref('');
+const originalNote = ref('');
 const editCategory = ref('default');
 const isSavingName = ref(false);
 const isSavingNote = ref(false);
@@ -31,18 +35,11 @@ const isSavingCategory = ref(false);
 const isLoadingImages = ref(false);
 const zipImages = ref<string[]>([]);
 const isSettingCover = ref(false);
-const isSavingPreset = ref(false);
-const isApplyingPreset = ref(false);
-const rulePreset = ref<FolderRulePreset | null>(null);
-const selectedRulePresetId = ref<number | null>(null);
+const rulesOpen = ref(false);
 
-const capabilities = computed(() => getPreviewEditCapabilities(props.item));
-const rulePresetOptions = computed(() => itemTypes.value.filter(t => t.tagRules?.length));
-const selectedRulePreset = computed(() => (
-  selectedRulePresetId.value == null
-    ? null
-    : itemTypes.value.find(t => t.id === selectedRulePresetId.value) ?? null
-));
+const mode = ref<Mode>();
+const modeError = ref('');
+const capabilities = computed(() => getPreviewEditCapabilities(props.item, mode.value));
 const selectedCategoryConfig = computed(() => getTypeConfig(editCategory.value));
 
 const {
@@ -57,7 +54,7 @@ const {
   removeTagById: removeTag,
   hideSuggestions: hideTagSuggestions,
 } = useTagManager({
-  getEntityId: () => props.item.id,
+  getEntityId: () => capabilities.value.canEditTags && !isSavingName.value ? props.item.id : null,
   addTag: (id, tagId) => api.tagItem(id, tagId),
   removeTag: (id, tagId) => api.untagItem(id, tagId),
   onUpdated: () => {
@@ -71,79 +68,89 @@ const handleTagInputUpdate = (value: string) => {
   onTagInputChange();
 };
 
-const isArchive = (path: string) => /\.(zip|cbz)$/i.test(path);
-
-const loadImages = async () => {
-  zipImages.value = [];
-  if (!capabilities.value.canEditCoverImages || !isArchive(props.item.path)) return;
-
-  isLoadingImages.value = true;
-  try {
-    zipImages.value = await api.getItemImages(props.item.id);
-  } catch {
-    showToast('圖片載入失敗', 'error');
-  } finally {
-    isLoadingImages.value = false;
-  }
-};
-
-const loadRulePreset = async () => {
-  rulePreset.value = null;
-  selectedRulePresetId.value = null;
-  if (!capabilities.value.canEditFolderRules) return;
-
-  try {
-    rulePreset.value = await api.getFolderRulePreset(props.item.id);
-    selectedRulePresetId.value = rulePreset.value?.presetTypeId ?? null;
-  } catch (e) {
-    showToast('讀取預設規則集失敗: ' + String(e), 'error');
-  }
-};
-
-const resetLocalState = async (item: Item) => {
+watch(() => props.item, async (item, previous, onCleanup) => {
+  const changed = item.path !== previous?.path;
   initTags(item.tags);
-  editName.value = item.name;
-  editNote.value = item.note ?? '';
-  editCategory.value = item.category ?? 'default';
-  await loadItemTypes();
-  await Promise.all([loadImages(), loadRulePreset()]);
-};
+  if (changed) {
+    mode.value = undefined;
+    rulesOpen.value = false;
+    tagInput.value = '';
+    showTagInputSuggestions.value = false;
+  }
+  if (changed || editName.value === previous?.name) editName.value = item.name;
+  if (changed || editCategory.value === (previous?.category ?? 'default')) editCategory.value = item.category ?? 'default';
+  // 保留開始編輯時的備註，讓後端能辨識其他視窗的變更。
+  const note = item.note ?? '';
+  if (changed || editNote.value === originalNote.value || editNote.value === note) {
+    originalNote.value = editNote.value = note;
+  }
 
-watch(() => props.item, item => {
-  resetLocalState(item);
+  let current = true;
+  onCleanup(() => { current = false; });
+  const dir = item.itemType === 'folder' ? item.path : parentOf(item.path);
+  modeError.value = '';
+  try {
+    const result = dir && item.existsOnDisk !== false ? await folderMode(dir) : null;
+    if (current) mode.value = result?.mode ?? 'browse';
+  } catch (e) {
+    if (current) {
+      mode.value = 'browse';
+      modeError.value = '無法確認資料夾管理模式：' + String(e);
+    }
+  }
+}, { immediate: true });
+
+watch(() => capabilities.value.canEditCategory, enabled => {
+  if (enabled) void loadItemTypes().catch(e => showToast('無法讀取類別：' + String(e), 'error'));
+}, { immediate: true });
+
+watch([() => capabilities.value.canEditCoverImages, () => props.item.path, () => props.item.fileModifiedAt], async ([enabled], _, onCleanup) => {
+  zipImages.value = [];
+  isLoadingImages.value = enabled;
+  if (!enabled) return;
+  let current = true;
+  onCleanup(() => { current = false; });
+  try {
+    const images = await api.getItemImages(props.item.id);
+    if (current) zipImages.value = images;
+  } catch {
+    if (current) showToast('圖片載入失敗', 'error');
+  } finally {
+    if (current) isLoadingImages.value = false;
+  }
 }, { immediate: true });
 
 const saveName = async () => {
   const newName = editName.value.trim();
-  if (!newName || newName === props.item.name || isSavingName.value) return;
+  if (!capabilities.value.canEditName || !newName || newName === props.item.name || isSavingName.value) return;
   isSavingName.value = true;
   try {
     const item = props.item;
-    await api.setItemDisplayName(item.id, newName);
+    const renamed = await api.renameItem(item.id, newName);
     showToast('名稱已更新', 'success');
-    await syncTagsAfterRename(item, { ...item, name: newName });
+    editName.value = renamed.name;
+    if (mode.value === 'full') await syncTagsAfterRename(item, renamed);
     emit('updated');
     emit('tagsChanged');
   } catch (e) {
     showToast('儲存名稱失敗: ' + String(e), 'error');
-    editName.value = props.item.name;
   } finally {
     isSavingName.value = false;
   }
 };
 
 const saveNote = async () => {
-  if (!capabilities.value.canEditNote || isSavingNote.value) return;
+  if (!capabilities.value.canEditNote || isSavingNote.value || editNote.value === originalNote.value) return;
   const newNote = editNote.value.trim();
-  if (newNote === (props.item.note ?? '')) return;
+  if (newNote === originalNote.value) return;
   isSavingNote.value = true;
   try {
-    await api.setItemNote(props.item.id, newNote);
+    await api.setItemNote(props.item.id, newNote, originalNote.value);
+    originalNote.value = editNote.value = newNote;
     showToast('備註已更新', 'success');
     emit('updated');
   } catch (e) {
     showToast('儲存備註失敗: ' + String(e), 'error');
-    editNote.value = props.item.note ?? '';
   } finally {
     isSavingNote.value = false;
   }
@@ -169,52 +176,6 @@ const saveCategory = async () => {
   }
 };
 
-const saveRulePreset = async () => {
-  if (!capabilities.value.canEditFolderRules || isSavingPreset.value) return;
-  isSavingPreset.value = true;
-  try {
-    if (selectedRulePresetId.value == null) {
-      await api.clearFolderRulePreset(props.item.id);
-      rulePreset.value = null;
-      showToast('已清除預設標籤規則集', 'success');
-    } else {
-      rulePreset.value = await api.setFolderRulePreset({
-        folderItemId: props.item.id,
-        presetTypeId: selectedRulePresetId.value,
-        applyToSubfolders: false,
-        applyToFiles: false,
-        fileExtensions: [],
-      });
-      showToast('已儲存預設標籤規則集', 'success');
-    }
-    emit('updated');
-  } catch (e) {
-    showToast('儲存預設規則集失敗: ' + String(e), 'error');
-  } finally {
-    isSavingPreset.value = false;
-  }
-};
-
-const applySelectedRulePreset = async () => {
-  if (!capabilities.value.canEditFolderRules || isApplyingPreset.value) return;
-  const preset = selectedRulePreset.value;
-  if (!preset?.tagRules?.length) {
-    showToast('此規則集沒有可套用的標籤規則', 'info');
-    return;
-  }
-  isApplyingPreset.value = true;
-  try {
-    const result = await api.applyRulesToItem(props.item.id, preset.tagRules);
-    showToast(`已套用 ${result.tagged} 個標籤`, 'success');
-    emit('updated');
-    emit('tagsChanged');
-  } catch (e) {
-    showToast('套用預設規則集失敗: ' + String(e), 'error');
-  } finally {
-    isApplyingPreset.value = false;
-  }
-};
-
 const handleSetCover = async (imagePath: string) => {
   if (!capabilities.value.canEditCoverImages || isSettingCover.value) return;
   isSettingCover.value = true;
@@ -231,7 +192,13 @@ const handleSetCover = async (imagePath: string) => {
 </script>
 
 <template>
-  <div class="preview-edit-panel">
+  <div class="preview-edit-panel" :inert="isSavingName" :aria-busy="isSavingName">
+    <p v-if="!capabilities.canEditName" class="hint-line" role="status">找不到原始項目，無法編輯。</p>
+    <p v-else-if="modeError" class="hint-line" role="alert">{{ modeError }}</p>
+    <p v-else-if="!mode" class="hint-line" role="status">正在確認資料夾管理模式…</p>
+    <p v-else-if="mode === 'browse'" class="hint-line" role="status">
+      目前為純瀏覽。請在「資料夾管理」啟用「僅儲存標籤」或「完整管理」，才能編輯標籤、備註與封面。
+    </p>
     <section class="edit-section">
       <h3>基本資料</h3>
       <label class="field-block">
@@ -239,9 +206,9 @@ const handleSetCover = async (imagePath: string) => {
         <input
           v-model="editName"
           class="edit-input"
-          :disabled="isSavingName"
+          :disabled="!mode || !capabilities.canEditName || isSavingName"
           @blur="saveName"
-          @keydown.enter="saveName"
+          @keydown.enter="!$event.isComposing && saveName()"
         />
       </label>
 
@@ -296,23 +263,8 @@ const handleSetCover = async (imagePath: string) => {
 
     <section v-if="capabilities.canEditFolderRules" class="edit-section">
       <h3>自動化</h3>
-      <label class="field-block">
-        <span>預設標籤規則集</span>
-        <select v-model="selectedRulePresetId" class="edit-input" :disabled="isSavingPreset || isApplyingPreset">
-          <option :value="null">未設定</option>
-          <option v-for="type in rulePresetOptions" :key="type.id" :value="type.id">
-            {{ type.icon }} {{ type.displayName }}
-          </option>
-        </select>
-      </label>
-      <div class="button-row">
-        <button class="panel-btn" type="button" :disabled="isSavingPreset" @click="saveRulePreset">
-          {{ isSavingPreset ? '儲存中...' : '儲存規則集' }}
-        </button>
-        <button class="panel-btn" type="button" :disabled="!selectedRulePreset || isApplyingPreset" @click="applySelectedRulePreset">
-          {{ isApplyingPreset ? '套用中...' : '立即套用' }}
-        </button>
-      </div>
+      <button class="panel-btn" type="button" @click="rulesOpen = true">設定資料夾規則…</button>
+      <ScanWizardModal v-if="rulesOpen" :path="item.path" @close="rulesOpen = false" @applied="emit('updated'); emit('tagsChanged')" />
     </section>
 
     <section v-if="capabilities.canEditCoverImages" class="edit-section">
@@ -333,17 +285,14 @@ const handleSetCover = async (imagePath: string) => {
 
 <style scoped>
 .preview-edit-panel {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
+  flex: none;
+  min-width: 0;
   padding: 14px 16px 18px;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
-
-.preview-edit-panel::-webkit-scrollbar { width: 4px; }
-.preview-edit-panel::-webkit-scrollbar-thumb { background: var(--bg-overlay-strong); border-radius: 10px; }
 
 .edit-section {
   min-width: 0;
@@ -356,15 +305,16 @@ const handleSetCover = async (imagePath: string) => {
   border-radius: var(--radius-md);
 }
 
-.edit-section h3 {
-  margin: 0;
-  font-family: var(--font-mono);
-  font-size: 9px;
+.edit-section h3, .edit-section :deep(.tag-editor h3) {
+  font-family: inherit;
+  font-size: max(12px, 0.82rem);
   font-weight: 600;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--content-muted);
+  letter-spacing: normal;
+  color: var(--content-primary);
 }
+
+.edit-section :deep(.tag-editor h3) { margin-bottom: 8px; }
+.edit-section :deep(.edit-tag) { max-width: 100%; white-space: normal; font-size: max(12px, 0.78rem); }
 
 .field-block {
   min-width: 0;
@@ -417,12 +367,6 @@ const handleSetCover = async (imagePath: string) => {
 .category-icon {
   flex: 0 0 auto;
   font-size: 1.25rem;
-}
-
-.button-row {
-  display: flex;
-  gap: 8px;
-  min-width: 0;
 }
 
 .panel-btn {
@@ -481,6 +425,7 @@ const handleSetCover = async (imagePath: string) => {
 .image-row {
   min-width: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 8px 10px;

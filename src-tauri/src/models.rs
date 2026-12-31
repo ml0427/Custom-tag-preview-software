@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
+    pub managed: bool,
     pub id: i64,
     pub path: String,
     pub item_type: String, // 'file' | 'folder'
@@ -20,27 +21,28 @@ pub struct Item {
     pub open_count: i64,
     pub import_at: String,
     pub tags: Vec<Tag>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub originals: Vec<Original>,
+}
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct Original {
+    pub id: i64,
+    pub path: String,
+    pub verified: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize, sqlx::FromRow, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Tag {
     pub id: i64,
     pub name: String,
-    pub color: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, sqlx::FromRow, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct Source {
-    pub id: i64,
-    pub path: String,
-    pub last_sync: Option<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct FileItem {
+    #[serde(default)]
+    pub settling: bool,
     pub name: String,
     pub path: String,
     pub is_dir: bool,
@@ -73,6 +75,8 @@ pub struct TagRule {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct TagRuleInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<i64>,
     pub name: String,
     pub match_type: String,
     pub pattern: String,
@@ -116,27 +120,4 @@ pub struct FolderRulePreset {
     pub apply_to_subfolders: bool,
     pub apply_to_files: bool,
     pub file_extensions: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct FolderRulePresetInput {
-    pub folder_item_id: i64,
-    pub preset_type_id: i64,
-    pub apply_to_subfolders: bool,
-    pub apply_to_files: bool,
-    pub file_extensions: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ScanPreviewItem {
-    pub path: String,
-    pub name: String,
-    pub is_dir: bool,
-    pub proposed_tags: Vec<String>,
-    pub added_tags: Vec<String>,
-    pub removed_tags: Vec<String>,
-    pub is_new: bool,
-    pub snapshot: String,
 }

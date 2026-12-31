@@ -12,11 +12,13 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   (e: 'change', tag: Tag | string, add: boolean): void;
-  (e: 'close'): void;
 }>();
 const search = ref('');
+const field = ref<HTMLInputElement>();
+defineExpose({ focus: () => { field.value?.focus(); field.value?.select(); } });
 const { pinned, recent, togglePin } = useTagShortcuts();
 const counts = computed(() => selectionTagCounts(props.items));
+const hasCommon = computed(() => [...counts.value.values()].some(n => n === props.total));
 const result = computed(() => groupQuickTags(
   props.tags, counts.value, props.total, pinned.value, recent.value, search.value,
 ));
@@ -36,22 +38,18 @@ watch(() => props.busy, busy => {
 </script>
 
 <template>
-  <aside class="quick-pane" aria-label="快速貼標" @keydown.esc="emit('close')">
-    <header>
-      <div>
-        <h2>快速貼標</h2>
-        <p :title="total === 1 ? items[0]?.name : ''">{{ total === 1 && items[0] ? items[0].name : '已選取 ' + total + ' 項' }}</p>
-      </div>
-      <button type="button" aria-label="關閉快速貼標" @click="emit('close')"><AppIcon name="x" :size="16" /></button>
-    </header>
+  <section class="quick-pane" aria-label="快速貼標">
+    <h2>{{ total > 1 ? '批次貼標' : '快速貼標' }}</h2>
     <div class="quick-search">
       <AppIcon name="search" :size="16" />
-      <input v-model="search" placeholder="搜尋或建立標籤" aria-label="搜尋或建立標籤" :disabled="busy"
+      <input ref="field" v-model="search" placeholder="搜尋或建立標籤" aria-label="搜尋或建立標籤" :disabled="busy"
         @keydown.enter.prevent="!$event.isComposing && submit()" />
       <button v-if="search" aria-label="清除標籤搜尋" @click="search = ''"><AppIcon name="x" :size="14" /></button>
     </div>
-    <p v-if="total > items.length" class="note">加入標籤時，會一併匯入 {{ total - items.length }} 個尚未追蹤的項目。</p>
     <p v-if="busy" class="note" role="status">正在更新標籤…</p>
+    <p v-else-if="total > 1 && !search && !hasCommon" class="note">
+      選取的項目沒有共同標籤。
+    </p>
     <div class="quick-list">
       <button v-if="search.trim() && !result.exact" class="create" :disabled="busy" @click="submit">
         ＋ 建立並加入「{{ search.trim() }}」
@@ -74,25 +72,15 @@ watch(() => props.busy, busy => {
         </div>
       </section>
     </div>
-  </aside>
+  </section>
 </template>
 
 <style scoped>
-.quick-pane {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  color: var(--content-primary);
-  background: var(--surface-panel);
-  border-left: 1px solid var(--line-default);
-  font-size: max(13px, 0.84rem);
-}
-header, .quick-search, .quick-tag { display: flex; align-items: center; gap: 6px; }
-header { justify-content: space-between; padding: 15px 12px 10px 16px; }
-header div { min-width: 0; }
-h2 { font-size: 1rem; font-weight: 600; }
-header p, .name { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
-header p, .count, .note, h3 { font-size: max(12px, 0.76rem); color: var(--content-secondary); }
+.quick-pane { border-top: 1px solid var(--line-subtle); }
+.quick-search, .quick-tag { display: flex; align-items: center; gap: 6px; }
+h2 { padding: 12px 16px 10px; font-size: 1em; font-weight: 600; }
+.name { flex: 1; min-width: 45px; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.count, .note, h3 { font-size: max(12px, 0.76rem); color: var(--content-secondary); }
 .note { padding: 8px 15px; }
 .quick-search {
   flex: none;
@@ -110,10 +98,9 @@ input { flex: 1; min-width: 0; outline: none; }
 button { padding: 5px; display: inline-flex; justify-content: center; align-items: center; min-height: 30px; flex: none; border-radius: var(--radius-sm); }
 button:hover { background: var(--surface-hover); }
 button:disabled { opacity: 0.55; }
-.quick-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 12px 16px; }
+.quick-list { padding: 0 12px 16px; }
 .quick-tag { border-bottom: 1px solid var(--line-subtle); padding: 4px 0; gap: 3px; flex-wrap: wrap; }
 h3 { margin: 14px 0 5px; font-weight: 600; }
-.name { flex: 1; min-width: 45px; }
 .count { font-variant-numeric: tabular-nums; }
 .pin { color: var(--content-muted); width: 26px; }
 .create { width: 100%; overflow-wrap: anywhere; margin-top: 6px; text-align: left; }

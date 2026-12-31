@@ -29,7 +29,7 @@ describe('rename tag confirmation', () => {
     await vi.waitFor(() => expect(toast.confirm).toHaveBeenCalledOnce());
     expect(mocked.syncRenamedItemTags).toHaveBeenCalledTimes(1);
     expect(toast.confirm).toHaveBeenCalledWith(expect.stringContaining('移除：デコ助18号'), {
-      confirmLabel: '是，同步變更', cancelLabel: '否，只新增',
+      confirmLabel: '同步變更', cancelLabel: '只新增', skipLabel: '不變更標籤',
     });
     answer(choice);
     await pending;
@@ -43,6 +43,15 @@ describe('rename tag confirmation', () => {
     expect(mocked.syncRenamedItemTags).toHaveBeenCalledTimes(1);
   });
 
+  it('groups an existing label on rename without adding or removing tags', async () => {
+    const grouped = [{ ...rules[0], groupId: 42 }];
+    mocked.getItemTypes.mockResolvedValue([{ id: 4, name: 'comic', tagRules: grouped } as ItemType]);
+    mocked.syncRenamedItemTags.mockResolvedValue({ added: [], removed: [] });
+    await useRenameTagSync().syncTagsAfterRename(before, after);
+    expect(toast.confirm).not.toHaveBeenCalled();
+    expect(mocked.syncRenamedItemTags).toHaveBeenLastCalledWith(7, before.name, after.name, grouped, false);
+  });
+
   it('uses the parent preset for uncategorized files', async () => {
     mocked.getItemByPath.mockResolvedValueOnce({ id: 2, itemType: 'folder' } as Item);
     mocked.getFolderRulePreset.mockResolvedValueOnce({ presetTypeId: 4 } as FolderRulePreset);
@@ -53,11 +62,19 @@ describe('rename tag confirmation', () => {
     expect(mocked.syncRenamedItemTags).toHaveBeenLastCalledWith(7, before.name, after.name, rules, false);
   });
 
-  it('checks built-in filename tags even without a custom rule set', async () => {
+  it('leaves tags untouched when the user chooses not to change them', async () => {
+    toast.confirm.mockResolvedValue(null);
+    await useRenameTagSync().syncTagsAfterRename(before, after);
+    expect(mocked.syncRenamedItemTags).toHaveBeenCalledTimes(1);
+    expect(mocked.syncRenamedItemTags).toHaveBeenCalledWith(7, before.name, after.name, rules);
+  });
+
+  it('does not run implicit filename extraction when no rules are assigned', async () => {
     mocked.getItemTypes.mockResolvedValue([]);
     toast.confirm.mockResolvedValue(true);
     await useRenameTagSync().syncTagsAfterRename(before, after);
-    expect(mocked.syncRenamedItemTags).toHaveBeenLastCalledWith(7, before.name, after.name, [], true);
+    expect(mocked.syncRenamedItemTags).not.toHaveBeenCalled();
+    expect(toast.confirm).not.toHaveBeenCalled();
   });
 
   it('reports tag sync errors while allowing the saved name to refresh', async () => {

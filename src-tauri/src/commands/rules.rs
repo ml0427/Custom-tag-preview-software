@@ -1,8 +1,11 @@
-use crate::scanner;
-use sqlx::{Row, SqlitePool};
+use super::tag_groups::{assign_groups, GroupHits};
+use crate::{
+    models::TagRuleInput,
+    storage::{Library, Store},
+};
+use anyhow::{ensure, Context, Result};
+use regex::Regex;
 use tauri::State;
-
-// ── Tag rules & scan wizard ───────────────────────────────────────────────────
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -14,152 +17,122 @@ pub struct TagRuleTestHit {
     pub error: Option<String>,
 }
 
-fn evaluate_rule_for_name(
+// Compile once per batch. No implicit filename parser: all paths use the same rules.
+pub(super) struct Matcher {
+    pattern: Regex,
+    fixed_label: Option<String>,
+    group_id: Option<i64>,
+}
+
+impl Matcher {
+    fn new(rule: &TagRuleInput) -> Result<Self> {
+        let escaped = regex::escape(&rule.pattern);
+        let pattern = match rule.match_type.as_str() {
+            "prefix" => format!("^{escaped}"),
+            "suffix" => format!("{escaped}$"),
+            "contains" => escaped,
+            "regex" | "regex_capture" => rule.pattern.clone(),
+            _ => anyhow::bail!("不支援的比對方式"),
+        };
+        ensure!(
+            !pattern.is_empty() && !rule.pattern.is_empty(),
+            "請填寫比對模式"
+        );
+        let pattern = Regex::new(&pattern)?;
+        let fixed_label = if rule.match_type == "regex_capture" {
+            ensure!(pattern.captures_len() > 1, "正規擷取需要至少一組括號");
+            None
+        } else {
+            ensure!(!rule.tag_name.trim().is_empty(), "請填寫標籤名稱");
+            Some(rule.tag_name.trim().to_owned())
+        };
+        Ok(Self {
+            pattern,
+            fixed_label,
+            group_id: rule.group_id,
+        })
+    }
+
+    fn labels(&self, name: &str, tags: &mut Vec<String>) {
+        if let Some(fixed) = &self.fixed_label {
+            if self.pattern.is_match(name) && !tags.contains(fixed) {
+                tags.push(fixed.clone());
+            }
+        } else if let Some(capture) = self.pattern.captures(name).and_then(|c| c.get(1)) {
+            for label in capture
+                .as_str()
+                .split([',', '(', ')', '（', '）', '、'])
+                .map(str::trim)
+            {
+                if !label.is_empty() && !tags.iter().any(|tag| tag == label) {
+                    tags.push(label.to_owned());
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn compile(rules: &[TagRuleInput]) -> Result<Vec<Matcher>> {
+    rules
+        .iter()
+        .enumerate()
+        .map(|(i, rule)| Matcher::new(rule).with_context(|| format!("第 {} 條規則無效", i + 1)))
+        .collect()
+}
+
+pub(super) fn evaluate(matchers: &[Matcher], name: &str) -> Vec<String> {
+    evaluate_grouped(matchers, name, &mut GroupHits::new())
+}
+
+pub(super) fn evaluate_grouped(
+    matchers: &[Matcher],
     name: &str,
-    rule: &crate::models::TagRuleInput,
-) -> (Vec<String>, Option<String>) {
-    if rule.pattern.is_empty() {
-        return (Vec::new(), None);
+    hits: &mut GroupHits,
+) -> Vec<String> {
+    let mut tags = Vec::new();
+    for matcher in matchers {
+        if let Some(id) = matcher.group_id {
+            let mut matched = Vec::new();
+            matcher.labels(name, &mut matched);
+            for label in matched {
+                hits.insert((id, label.clone()));
+                if !tags.contains(&label) {
+                    tags.push(label);
+                }
+            }
+        } else {
+            matcher.labels(name, &mut tags);
+        }
     }
-
-    if rule.match_type == "regex_capture" {
-        let re = match regex::Regex::new(&rule.pattern) {
-            Ok(re) => re,
-            Err(e) => return (Vec::new(), Some(e.to_string())),
-        };
-        let Some(caps) = re.captures(name) else {
-            return (Vec::new(), None);
-        };
-        let Some(m) = caps.get(1) else {
-            return (Vec::new(), None);
-        };
-        let tags = m
-            .as_str()
-            .split(|c: char| ",()（）、".contains(c))
-            .map(|part| part.trim().to_string())
-            .filter(|tag| !tag.is_empty())
-            .collect();
-        return (tags, None);
-    }
-
-    if rule.tag_name.is_empty() {
-        return (Vec::new(), None);
-    }
-
-    let matched = match rule.match_type.as_str() {
-        "prefix" => name.starts_with(&rule.pattern),
-        "suffix" => name.ends_with(&rule.pattern),
-        "contains" => name.contains(&rule.pattern),
-        "regex" => match regex::Regex::new(&rule.pattern) {
-            Ok(re) => re.is_match(name),
-            Err(e) => return (Vec::new(), Some(e.to_string())),
-        },
-        _ => false,
-    };
-
-    if matched {
-        (vec![rule.tag_name.clone()], None)
-    } else {
-        (Vec::new(), None)
-    }
+    tags
 }
 
 #[tauri::command]
 pub async fn test_tag_rules(
     name: String,
-    rules: Vec<crate::models::TagRuleInput>,
+    rules: Vec<TagRuleInput>,
 ) -> Result<Vec<TagRuleTestHit>, String> {
     let mut hits = Vec::new();
-    let name = name.trim();
-    if name.is_empty() {
-        return Ok(hits);
-    }
-
-    for (index, rule) in rules.iter().enumerate() {
-        let (tags, error) = evaluate_rule_for_name(name, rule);
+    for (index, rule) in rules.into_iter().enumerate() {
+        let mut tags = Vec::new();
+        let error = match Matcher::new(&rule) {
+            Ok(matcher) => {
+                matcher.labels(name.trim(), &mut tags);
+                None
+            }
+            Err(err) => Some(err.to_string()),
+        };
         if error.is_some() || !tags.is_empty() {
             hits.push(TagRuleTestHit {
                 index,
-                match_type: rule.match_type.clone(),
-                pattern: rule.pattern.clone(),
+                match_type: rule.match_type,
+                pattern: rule.pattern,
                 tags,
                 error,
             });
         }
     }
     Ok(hits)
-}
-
-#[tauri::command]
-pub async fn get_tag_rules(
-    pool: State<'_, SqlitePool>,
-) -> Result<Vec<crate::models::TagRule>, String> {
-    let rows = sqlx::query(
-        "SELECT id, name, match_type, pattern, COALESCE(tag_name,'') as tag_name FROM tag_rules ORDER BY id ASC"
-    )
-    .fetch_all(&*pool)
-    .await
-    .map_err(|e| e.to_string())?;
-
-    Ok(rows
-        .iter()
-        .map(|r| crate::models::TagRule {
-            id: r.get("id"),
-            name: r.get("name"),
-            match_type: r.get("match_type"),
-            pattern: r.get("pattern"),
-            tag_name: r.get("tag_name"),
-        })
-        .collect())
-}
-
-#[tauri::command]
-pub async fn save_tag_rules(
-    rules: Vec<crate::models::TagRuleInput>,
-    pool: State<'_, SqlitePool>,
-) -> Result<(), String> {
-    collect_item_rule_tags("", &rules)?;
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    sqlx::query("DELETE FROM tag_rules")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    for rule in &rules {
-        sqlx::query(
-            "INSERT INTO tag_rules (name, match_type, pattern, tag_name) VALUES (?, ?, ?, ?)",
-        )
-        .bind(&rule.name)
-        .bind(&rule.match_type)
-        .bind(&rule.pattern)
-        .bind(&rule.tag_name)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    }
-    tx.commit().await.map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn preview_tag_scan(scope_path: String, rules: Vec<crate::models::TagRuleInput>, pool: State<'_, SqlitePool>) -> Result<Vec<crate::models::ScanPreviewItem>, String> {
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    super::rule_plan::build_plan(&mut tx, &scope_path, &rules).await
-}
-
-pub(super) fn collect_item_rule_tags(name: &str, rules: &[crate::models::TagRuleInput]) -> Result<Vec<String>, String> {
-    let mut tags = scanner::extract_filename_tags(name).map_err(|e| e.to_string())?;
-    for rule in rules {
-        let (rule_tags, error) = evaluate_rule_for_name(name, rule);
-        if let Some(error) = error {
-            return Err(format!("規則「{}」無效: {}", rule.name, error));
-        }
-        for tag in rule_tags {
-            if !tags.contains(&tag) {
-                tags.push(tag);
-            }
-        }
-    }
-    Ok(tags)
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -169,45 +142,61 @@ pub struct RenameTagChanges {
     removed: Vec<String>,
 }
 
-// None 只預覽；false 只新增；true 只同步這次新舊名稱的差異（包含舊版 direct 標籤）。
-async fn sync_renamed_item_tags_inner(
-    pool: &SqlitePool,
-    item_id: i64,
-    previous_name: &str,
-    expected_name: &str,
-    rules: &[crate::models::TagRuleInput],
-    apply_mode: Option<bool>,
-) -> Result<RenameTagChanges, String> {
-    let old_tags = collect_item_rule_tags(previous_name, rules)?;
-    let new_tags = collect_item_rule_tags(expected_name, rules)?;
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    let current_name: String = sqlx::query_scalar("SELECT name FROM items WHERE id = ?")
-        .bind(item_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
-    if current_name != expected_name {
-        return Err("名稱已再次變更，請重新檢查標籤".into());
+fn diff(matchers: &[Matcher], before: &str, after: &str, current: &[String]) -> RenameTagChanges {
+    let old = evaluate(matchers, before);
+    let new = evaluate(matchers, after);
+    RenameTagChanges {
+        removed: old
+            .into_iter()
+            .filter(|tag| !new.contains(tag) && current.contains(tag))
+            .collect(),
+        added: new
+            .into_iter()
+            .filter(|tag| !current.contains(tag))
+            .collect(),
     }
-    let current_tags: Vec<String> = sqlx::query_scalar(
-        "SELECT t.name FROM tags t JOIN item_tags it ON it.tag_id = t.id WHERE it.item_id = ?",
-    ).bind(item_id).fetch_all(&mut *tx).await.map_err(|e| e.to_string())?;
-    let changes = RenameTagChanges {
-        added: new_tags.iter().filter(|tag| !current_tags.contains(tag)).cloned().collect(),
-        removed: old_tags.iter().filter(|tag| !new_tags.contains(tag) && current_tags.contains(tag)).cloned().collect(),
+}
+
+fn require_rules_for_item(lib: &Library, path: &std::path::Path) -> Result<()> {
+    let dir = if path.is_dir() {
+        path
+    } else {
+        path.parent().context("找不到上層資料夾")?
     };
-    if let Some(remove_obsolete) = apply_mode {
-        if remove_obsolete {
-            for name in &changes.removed {
-                sqlx::query("DELETE FROM item_tags WHERE item_id = ? AND tag_id IN (SELECT id FROM tags WHERE name = ?)")
-                    .bind(item_id).bind(name).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-            }
+    super::folder_rule_presets::require_full(lib, dir)
+}
+
+fn sync_rename(
+    lib: &mut Library,
+    id: i64,
+    previous: &str,
+    expected: &str,
+    rules: &[TagRuleInput],
+    mode: Option<bool>,
+) -> Result<RenameTagChanges> {
+    let path = lib.path(id)?;
+    require_rules_for_item(lib, &path)?;
+    let item = lib.item(&path)?;
+    ensure!(
+        item.name == expected && item.exists_on_disk,
+        "名稱已再次變更，請重新檢查標籤"
+    );
+    let current = item.tags.into_iter().map(|t| t.name).collect::<Vec<_>>();
+    let compiled = compile(rules)?;
+    let changes = diff(&compiled, previous, expected, &current);
+    if let Some(replace) = mode {
+        if !changes.added.is_empty() || (replace && !changes.removed.is_empty()) {
+            lib.edit(&path, |entry| {
+                if replace {
+                    entry.tags.retain(|t| !changes.removed.contains(t));
+                }
+                entry.tags.extend(changes.added.iter().cloned());
+            })?;
         }
-        for name in &changes.added {
-            sqlx::query("INSERT OR IGNORE INTO tags (name) VALUES (?)")
-                .bind(name).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-            sqlx::query("INSERT OR IGNORE INTO item_tags (item_id, tag_id, source) SELECT ?, id, 'rule' FROM tags WHERE name = ?")
-                .bind(item_id).bind(name).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-        }
+        let mut hits = GroupHits::new();
+        evaluate_grouped(&compiled, expected, &mut hits);
+        assign_groups(lib, hits)?;
     }
-    tx.commit().await.map_err(|e| e.to_string())?;
     Ok(changes)
 }
 
@@ -216,198 +205,125 @@ pub async fn sync_renamed_item_tags(
     item_id: i64,
     previous_name: String,
     expected_name: String,
-    rules: Vec<crate::models::TagRuleInput>,
+    rules: Vec<TagRuleInput>,
     apply_mode: Option<bool>,
-    pool: State<'_, SqlitePool>,
+    store: State<'_, Store>,
 ) -> Result<RenameTagChanges, String> {
-    sync_renamed_item_tags_inner(&pool, item_id, &previous_name, &expected_name, &rules, apply_mode).await
-}
-
-/// 對單一 item 套用 tag rules：① 重跑檔名標籤擷取 ② 套用自定義類別規則。
-/// 純資料層動作，不碰檔案系統同步。
-async fn apply_rules_to_item_inner(
-    pool: &SqlitePool,
-    item_id: i64,
-    name: &str,
-    rules: &[crate::models::TagRuleInput],
-) -> Result<i32, String> {
-    // 先完成擷取與規則驗證，再原子替換，避免錯誤規則或寫入失敗清掉舊結果。
-    let tags = collect_item_rule_tags(name, rules)?;
-
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    // 舊版的 direct 也可能來自檔名，但無法與手動標籤區分，保留以免誤刪。
-    sqlx::query("DELETE FROM item_tags WHERE item_id = ? AND source IN ('rule', 'filename')")
-        .bind(item_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    for tag_name in &tags {
-        sqlx::query("INSERT OR IGNORE INTO tags (name) VALUES (?)")
-            .bind(&tag_name)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?;
-        let tag_id: i64 = sqlx::query("SELECT id FROM tags WHERE name = ?")
-            .bind(&tag_name)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?
-            .get("id");
-        sqlx::query(
-            "INSERT OR IGNORE INTO item_tags (item_id, tag_id, source) VALUES (?, ?, 'rule')",
+    store.run(|lib| {
+        if apply_mode.is_some() {
+            super::undo::merge_rename();
+        }
+        sync_rename(
+            lib,
+            item_id,
+            &previous_name,
+            &expected_name,
+            &rules,
+            apply_mode,
         )
-        .bind(item_id)
-        .bind(tag_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    }
-
-    tx.commit().await.map_err(|e| e.to_string())?;
-    Ok(tags.len() as i32)
+    })
 }
 
-/// 驗證預覽快照後，在同一交易套用標籤變更並保存規則。
-#[tauri::command]
-pub async fn apply_tag_scan(scope_path: String, rules: Vec<crate::models::TagRuleInput>, expected_plan: Vec<crate::models::ScanPreviewItem>, pool: State<'_, SqlitePool>) -> Result<serde_json::Value, String> {
-    super::rule_plan::apply_plan(&pool, &scope_path, &rules, &expected_plan).await
-}
-
-/// 對單一 item 套用 tag rules（純資料層，不碰 FS 同步）。
-/// 給「對單個檔案/已 import 的 item 重跑規則」使用。
 #[tauri::command]
 pub async fn apply_rules_to_item(
     item_id: i64,
-    rules: Vec<crate::models::TagRuleInput>,
-    pool: State<'_, SqlitePool>,
+    rules: Vec<TagRuleInput>,
+    store: State<'_, Store>,
 ) -> Result<serde_json::Value, String> {
-    let row = sqlx::query("SELECT name FROM items WHERE id = ?")
-        .bind(item_id)
-        .fetch_optional(&*pool)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("項目 id={} 不存在", item_id))?;
-    let name: String = row.get("name");
-
-    let tagged = apply_rules_to_item_inner(&pool, item_id, &name, &rules).await?;
-
-    Ok(serde_json::json!({
-        "added": 0, "updated": 0, "removed": 0, "tagged": tagged
-    }))
+    store.run(|lib| {
+        let path = lib.path(item_id)?;
+        require_rules_for_item(lib, &path)?;
+        let item = lib.item(&path)?;
+        ensure!(item.exists_on_disk, "找不到指定的項目");
+        let mut hits = GroupHits::new();
+        let labels = evaluate_grouped(&compile(&rules)?, &item.name, &mut hits);
+        let mut tagged = 0;
+        if !labels.is_empty() {
+            lib.edit(&path, |entry| {
+                for tag in labels {
+                    if !entry.tags.contains(&tag) {
+                        entry.tags.push(tag);
+                        tagged += 1;
+                    }
+                }
+            })?;
+            assign_groups(lib, hits)?;
+        }
+        Ok(serde_json::json!({
+            "added": tagged,
+            "updated": i32::from(tagged > 0),
+            "removed": 0,
+            "tagged": tagged
+        }))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{db, models::TagRuleInput};
-
-    async fn fixture() -> (tempfile::TempDir, SqlitePool, i64) {
-        let dir = tempfile::tempdir().unwrap();
-        let pool = db::init_db(dir.path()).await.unwrap();
-        let id = db::insert_item(
-            &pool, "C:/Library/book.zip", "file", "book", None, None,
-            "2026-09-11T00:00:00Z", None,
-        ).await.unwrap();
-        (dir, pool, id)
-    }
-
-    fn capture_rule() -> Vec<TagRuleInput> {
-        vec![TagRuleInput {
-            name: "author".into(), match_type: "regex_capture".into(),
-            pattern: r"^\[(.*?)\]".into(), tag_name: String::new(),
-        }]
-    }
-
-    async fn names(pool: &SqlitePool, id: i64) -> Vec<String> {
-        sqlx::query_scalar(
-            "SELECT t.name FROM tags t JOIN item_tags it ON t.id = it.tag_id WHERE it.item_id = ? ORDER BY t.name",
-        ).bind(id).fetch_all(pool).await.unwrap()
-    }
-
-    #[tokio::test]
-    async fn reapply_replaces_imported_filename_tags_after_rename() {
-        let (_dir, pool, id) = fixture().await;
-        scanner::extract_and_apply_tags(&pool, id, "[デコ助18号] Book").await.unwrap();
-        apply_rules_to_item_inner(&pool, id, "[デコ助18号] Book", &capture_rule()).await.unwrap();
-        let count = apply_rules_to_item_inner(&pool, id, "[デコ助] Book", &capture_rule()).await.unwrap();
-        assert_eq!(names(&pool, id).await, vec!["デコ助"]);
-        assert_eq!(count, 1);
-        apply_rules_to_item_inner(&pool, id, "[デコ助] Book", &capture_rule()).await.unwrap();
-        assert_eq!(names(&pool, id).await, vec!["デコ助"]);
-    }
-
-    #[tokio::test]
-    async fn reapply_removes_unmatched_rules_and_preserves_manual_tags_and_other_items() {
-        let (_dir, pool, id) = fixture().await;
-        let manual = db::create_tag(&pool, "Keep").await.unwrap();
-        db::add_tag_to_item(&pool, id, manual.id).await.unwrap();
-        let other = db::insert_item(&pool, "C:/Library/other.zip", "file", "other", None, None, "now", None).await.unwrap();
-        let rules = vec![TagRuleInput {
-            name: "rule".into(), match_type: "contains".into(),
-            pattern: "Book".into(), tag_name: "Old rule".into(),
-        }];
-        apply_rules_to_item_inner(&pool, id, "[Keep] Book", &rules).await.unwrap();
-        apply_rules_to_item_inner(&pool, other, "Book", &rules).await.unwrap();
-        apply_rules_to_item_inner(&pool, id, "Renamed", &rules).await.unwrap();
-        assert_eq!(names(&pool, id).await, vec!["Keep"]);
-        assert_eq!(names(&pool, other).await, vec!["Old rule"]);
-        apply_rules_to_item_inner(&pool, other, "Book", &[]).await.unwrap();
-        assert!(names(&pool, other).await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn failed_reapply_rolls_back_tag_replacement() {
-        let (_dir, pool, id) = fixture().await;
-        apply_rules_to_item_inner(&pool, id, "[Old] Book", &capture_rule()).await.unwrap();
-        sqlx::query("CREATE TRIGGER reject_new_tag BEFORE INSERT ON tags WHEN NEW.name = 'New' BEGIN SELECT RAISE(ABORT, 'test write failure'); END")
-            .execute(&pool).await.unwrap();
-        assert!(apply_rules_to_item_inner(&pool, id, "[New] Book", &capture_rule()).await.is_err());
-        assert_eq!(names(&pool, id).await, vec!["Old"]);
-    }
-
-    #[tokio::test]
-    async fn rename_preview_and_both_choices_handle_legacy_tags_without_touching_unrelated_tags() {
-        let (_dir, pool, id) = fixture().await;
-        for name in ["デコ助18号", "Keep"] {
-            let tag = db::create_tag(&pool, name).await.unwrap();
-            db::add_tag_to_item(&pool, id, tag.id).await.unwrap();
+    fn capture() -> TagRuleInput {
+        TagRuleInput {
+            group_id: None,
+            name: "作者".into(),
+            match_type: "regex_capture".into(),
+            pattern: r"^\s*[\[【](.*?)[\]】]".into(),
+            tag_name: String::new(),
         }
-        let old_name = "[デコ助18号] Book";
-        let new_name = "[デコ助] Book";
-        db::update_item_name(&pool, id, new_name).await.unwrap();
-        let preview = sync_renamed_item_tags_inner(&pool, id, old_name, new_name, &capture_rule(), None).await.unwrap();
-        assert_eq!(preview.added, vec!["デコ助"]);
-        assert_eq!(preview.removed, vec!["デコ助18号"]);
-        assert_eq!(names(&pool, id).await, vec!["Keep", "デコ助18号"]);
-
-        sync_renamed_item_tags_inner(&pool, id, old_name, new_name, &capture_rule(), Some(false)).await.unwrap();
-        assert_eq!(names(&pool, id).await, vec!["Keep", "デコ助", "デコ助18号"]);
-
-        sync_renamed_item_tags_inner(&pool, id, old_name, new_name, &capture_rule(), Some(true)).await.unwrap();
-        assert_eq!(names(&pool, id).await, vec!["Keep", "デコ助"]);
-        let again = sync_renamed_item_tags_inner(&pool, id, old_name, new_name, &capture_rule(), None).await.unwrap();
-        assert!(again.added.is_empty() && again.removed.is_empty());
+    }
+    #[test]
+    fn capture_requires_explicit_rule() {
+        assert!(evaluate(&[], "[A,B] Book").is_empty());
+        let m = compile(&[capture()]).unwrap();
+        assert_eq!(evaluate(&m, "【A（B）、B】Book"), vec!["A", "B"]);
+        assert!(evaluate(&m, "Book [A]").is_empty());
+        assert!(compile(&[TagRuleInput {
+            pattern: "[".into(),
+            ..capture()
+        }])
+        .is_err());
+        assert!(compile(&[TagRuleInput {
+            pattern: "foo".into(),
+            ..capture()
+        }])
+        .is_err());
+    }
+    #[test]
+    fn rename_diff_preserves_unrelated_labels() {
+        let m = compile(&[capture()]).unwrap();
+        let changes = diff(
+            &m,
+            "[Old,A] book",
+            "[A,New] book",
+            &["Old".into(), "A".into(), "Keep".into()],
+        );
+        assert_eq!(changes.added, vec!["New"]);
+        assert_eq!(changes.removed, vec!["Old"]);
     }
 
-    #[tokio::test]
-    async fn rename_sync_rejects_stale_name_and_rolls_back_write_failures() {
-        let (_dir, pool, id) = fixture().await;
-        scanner::extract_and_apply_tags(&pool, id, "[Old] Book").await.unwrap();
-        assert!(sync_renamed_item_tags_inner(&pool, id, "[Old] Book", "[New] Book", &[], Some(true)).await.is_err());
-        db::update_item_name(&pool, id, "[New] Book").await.unwrap();
-        sqlx::query("CREATE TRIGGER reject_rename_tag BEFORE INSERT ON tags WHEN NEW.name = 'New' BEGIN SELECT RAISE(ABORT, 'test failure'); END")
-            .execute(&pool).await.unwrap();
-        assert!(sync_renamed_item_tags_inner(&pool, id, "[Old] Book", "[New] Book", &[], Some(true)).await.is_err());
-        assert_eq!(names(&pool, id).await, vec!["Old"]);
-    }
-
-    #[tokio::test]
-    async fn invalid_rules_do_not_clear_existing_tags() {
-        let (_dir, pool, id) = fixture().await;
-        apply_rules_to_item_inner(&pool, id, "[Old] Book", &[]).await.unwrap();
-        let rules = vec![TagRuleInput { name: "broken".into(), match_type: "regex_capture".into(), pattern: "[".into(), tag_name: String::new() }];
-        assert!(apply_rules_to_item_inner(&pool, id, "Book", &rules).await.is_err());
-        assert_eq!(names(&pool, id).await, vec!["Old"]);
+    #[test]
+    fn explicit_rules_and_rename_check_live_policy() -> Result<()> {
+        use crate::policy::Mode;
+        let tmp = tempfile::tempdir()?;
+        let store = Store::open(tmp.path().join("app"))?;
+        let mut lib = store.lock()?;
+        let dir = tmp.path().join("books");
+        std::fs::create_dir(&dir)?;
+        let name = "[Author] test.zip";
+        let path = dir.join(name);
+        std::fs::write(&path, b"x")?;
+        let id = lib.register(&path);
+        for mode in [None, Some(Mode::Tags)] {
+            if let Some(value) = mode {
+                lib.policy.set(&dir, Some(value))?;
+            }
+            assert!(require_rules_for_item(&lib, &dir).is_err());
+            assert!(require_rules_for_item(&lib, &path).is_err());
+            assert!(sync_rename(&mut lib, id, "test.zip", name, &[capture()], Some(true)).is_err());
+            assert!(!dir.join(".ctp").exists());
+        }
+        lib.policy.set(&dir, Some(Mode::Full))?;
+        sync_rename(&mut lib, id, "test.zip", name, &[capture()], Some(true))?;
+        assert_eq!(lib.read(&dir)?.files[name].tags, vec!["Author"]);
+        Ok(())
     }
 }

@@ -32,7 +32,7 @@ describe('ItemGallery reader close scroll restore', () => {
   });
 
   it('exposes scroll capture hooks from both gallery views', () => {
-    expect(tableSource).toContain('defineExpose({ restoreScrollPosition, captureScrollPosition })');
-    expect(gridSource).toContain('defineExpose({ restoreScrollPosition, captureScrollPosition })');
+    expect(tableSource).toContain('defineExpose({ restoreScrollPosition, captureScrollPosition, rename })');
+    expect(gridSource).toContain('defineExpose({ restoreScrollPosition, captureScrollPosition, rename })');
   });
 });

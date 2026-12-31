@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-Hant">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>覽得找 (Custom Tag Preview) v0.152.1 · 2026-12-27 08:39</title>
+    <title>覽得找 (Custom Tag Preview) v1.0.9 · 2026-12-31 14:09</title>
     <script>
       // FOUC 防閃爍：在 Vue 掛載前同步注入 data-theme 與字型大小，避免先閃預設值
       (function () {
@@ -13,10 +13,11 @@
         var t = themes.indexOf(savedTheme) !== -1 ? savedTheme : 'light';
         document.documentElement.setAttribute('data-theme', t);
 
-        var f = localStorage.getItem('app-font-size') || 'medium';
-        var px = { small: '14px', medium: '16px', large: '18px' }[f] || '16px';
-        document.documentElement.style.setProperty('--font-base-size', px);
-        document.documentElement.setAttribute('data-font-size', f);
+        var f = localStorage.getItem('app-font-size');
+        var px = f === 'small' ? 14 : f === 'large' ? 18 : Number(f);
+        if (!Number.isInteger(px) || px < 12 || px > 24) px = 16;
+        document.documentElement.style.setProperty('--font-base-size', px + 'px');
+        document.documentElement.setAttribute('data-font-size', String(px));
       })();
     </script>
   </head>
