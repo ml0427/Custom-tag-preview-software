@@ -1,153 +1,258 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
-import { useItemTypes } from '../composables/useItemTypes';
-import { useToast } from '../composables/useToast';
-import { boundType, loadSettings, previewRules, saveRules, ruleChoice, type FolderPlan, type FolderRuleSettings } from './scanPlan';
+import { computed, ref, watch, nextTick } from 'vue'
+import { useItemTypes } from '../composables/useItemTypes'
+import { useToast } from '../composables/useToast'
+import { folderMode, hasTags, hasThumbs, modeFor, setFolderMode } from '../folderPolicy'
+import { loadSettings, previewRules, saveRules, type FolderPlan, type FolderRuleChoice } from './scanPlan'
+import RuleManager from './RuleManager.vue'
+import AppIcon from './AppIcon.vue'
 
-const props = defineProps<{ path: string }>();
-const emit = defineEmits<{ (e: 'close'): void; (e: 'applied'): void }>();
-const { itemTypes, load } = useItemTypes();
-const { show, confirm } = useToast();
-const settings = ref<FolderRuleSettings | null>(null);
-const presetId = ref<number | null>(null);
-const recursive = ref(false);
-const existing = ref(true);
-const clear = ref(false);
-const preview = ref<FolderPlan | null>(null);
-const busy = ref(false);
-const problem = ref('');
-const pending = ref(false);
-const page = ref(0);
-const pageSize = 50;
-const selected = computed(() => presetId.value === null
-  ? boundType(itemTypes.value, settings.value?.inherited)
-  : itemTypes.value.find(t => t.id === presetId.value));
-const hasRules = computed(() => !!selected.value?.tagRules.length);
-const choice = computed(() => ruleChoice(props.path, presetId.value, recursive.value, existing.value, clear.value, hasRules.value));
-const inheritedMissing = computed(() => presetId.value === null && !!settings.value?.inherited && !selected.value);
-const unavailable = computed(() => busy.value || pending.value || !settings.value || presetId.value === -1 || inheritedMissing.value);
-const changes = computed(() => preview.value?.changes.slice(page.value * pageSize, (page.value + 1) * pageSize) ?? []);
-
-watch(() => props.path, async (path, _, onCleanup) => {
-  let current = true;
-  onCleanup(() => { current = false; });
-  pending.value = true;
-  settings.value = null;
-  problem.value = '';
+const props = defineProps<{ path: string; paths?: string[] }>()
+const emit = defineEmits<{ (e: 'close' | 'applied'): void }>()
+const { itemTypes, load } = useItemTypes()
+const { show, confirm } = useToast()
+const manual = computed(() => !!props.paths?.length)
+const title = computed(() => (manual.value ? '從名稱解析標籤' : '資料夾標籤套用規則設定'))
+const ids = ref<number[]>([]),
+  missing = ref<string[]>([]),
+  excluded = ref<string[]>([])
+const recursive = ref(false),
+  existing = ref(false),
+  clear = ref(false),
+  files = ref(true),
+  folders = ref(false)
+const enableTags = ref(false),
+  enableThumbs = ref(false)
+const pending = ref(true),
+  busy = ref(false),
+  manage = ref(false),
+  problem = ref('')
+const preview = ref<FolderPlan | null>(null),
+  page = ref(0)
+const changes = computed(() => preview.value?.changes.slice(page.value * 50, page.value * 50 + 50))
+const run = computed(() => manual.value || (existing.value && ids.value.length > 0))
+const blocked = computed(
+  () =>
+    pending.value ||
+    busy.value ||
+    (manual.value && !ids.value.length) ||
+    (!manual.value && ids.value.length > 0 && !files.value && !folders.value),
+)
+const choice = computed<FolderRuleChoice>(() => ({
+  path: props.path,
+  paths: props.paths,
+  presetIds: [...ids.value],
+  presetId: null,
+  files: manual.value || files.value,
+  folders: manual.value || folders.value,
+  recursive: !manual.value && recursive.value && !!ids.value.length,
+  existing: run.value,
+  clear: run.value && clear.value,
+}))
+function reset() {
+  preview.value = null
+  excluded.value = []
+  page.value = 0
+  clearProblem()
+}
+function clearProblem() {
+  if (!pending.value) problem.value = ''
+}
+watch(choice, reset, { deep: true })
+watch(existing, (on) => {
+  if (!on && !manual.value) clear.value = false
+})
+watch(
+  () => [props.path, props.paths] as const,
+  async (_new, _old, cleanup) => {
+    let live = true
+    cleanup(() => {
+      live = false
+    })
+    pending.value = true
+    problem.value = ''
+    ids.value = []
+    missing.value = []
+    files.value = true
+    folders.value =
+      recursive.value =
+      existing.value =
+      clear.value =
+      enableTags.value =
+      enableThumbs.value =
+        false
+    try {
+      const [settings] = await Promise.all([manual.value ? null : loadSettings(props.path), load(true)])
+      if (!live) return
+      const p = settings?.local
+      if (p) {
+        files.value = !p.independent || p.applyToFiles
+        folders.value = !!p.folders
+        for (const b of [p, ...(p.additional ?? [])]) {
+          if (itemTypes.value.some((t) => t.id === b.presetTypeId && t.name === b.presetName))
+            ids.value.push(b.presetTypeId)
+          else missing.value.push(b.presetDisplayName)
+        }
+      }
+      pending.value = false
+    } catch (e) {
+      if (live) problem.value = String(e)
+    }
+  },
+  { immediate: true },
+)
+async function reload() {
+  manage.value = false
+  reset()
   try {
-    const [value] = await Promise.all([loadSettings(path), load(true)]);
-    if (!current) return;
-    settings.value = value;
-    const local = value.local;
-    presetId.value = !local ? null : local.presetTypeId && !boundType(itemTypes.value, local) ? -1 : local.presetTypeId;
-    recursive.value = local?.applyToSubfolders ?? false;
-    existing.value = true;
-    clear.value = false;
+    await load(true)
+    ids.value = ids.value.filter((id) => itemTypes.value.some((t) => t.id === id))
   } catch (e) {
-    if (current) problem.value = String(e);
-  } finally {
-    if (current) pending.value = false;
+    problem.value = String(e)
   }
-}, { immediate: true });
-
-watch([presetId, existing], () => { clear.value = false; });
-watch(choice, () => {
-  preview.value = null;
-  page.value = 0;
-  if (settings.value) problem.value = '';
-});
-
-async function submit(previewOnly: boolean) {
-  if (unavailable.value) return;
-  const input = choice.value;
-  problem.value = '';
-  busy.value = true;
+}
+async function reapply() {
+  existing.value = true
+  await nextTick()
+  await submit()
+}
+async function submit() {
+  if (blocked.value) return
+  busy.value = true
+  problem.value = ''
+  const input = choice.value
   try {
-    if (previewOnly) {
-      preview.value = await previewRules(input);
-      page.value = 0;
-      return;
+    if (run.value && !preview.value) {
+      preview.value = await previewRules(input)
+      return
     }
-    if (input.clear) {
-      const scope = input.recursive || input.presetId === null ? '含沿用規則的子資料夾' : '僅此資料夾';
-      if (!await confirm(`即將清除符合副檔名範圍的所有檔案標籤，再套用規則。沒有命中規則的檔案也會被清空。\n${input.path}（${scope}）`, {
-        confirmLabel: '清除並套用', cancelLabel: '取消',
-      })) return;
+    if (input.clear && !(await confirm('覆蓋勾選項目的現有標籤？沒有解析結果的項目會保留原標籤。'))) return
+    if (missing.value.length && !(await confirm('儲存後將解除找不到的規則集，保留已有標籤。確定繼續？')))
+      return
+    const result = await saveRules({ ...input, excluded: excluded.value }, preview.value)
+    emit('applied')
+    if (!manual.value && (enableTags.value || enableThumbs.value)) {
+      try {
+        const { mode } = await folderMode(input.path)
+        await setFolderMode(
+          input.path,
+          modeFor(enableTags.value || hasTags(mode), enableThumbs.value || hasThumbs(mode)),
+        )
+      } catch (e) {
+        show('規則已儲存，功能開關未更新：' + String(e), 'error')
+        emit('close')
+        return
+      }
     }
-    const result = await saveRules(input, preview.value);
-    show(`已儲存資料夾規則，更新 ${result.changes.length} 個檔案`, 'success');
-    emit('applied');
-    emit('close');
-  } catch (error) {
-    problem.value = String(error);
-    if (!previewOnly && problem.value.includes('已寫入')) emit('applied');
+    show((manual.value ? '已套用' : '已儲存規則') + '，更新 ' + result.changes.length + ' 個項目', 'success')
+    emit('close')
+  } catch (e) {
+    preview.value = null
+    excluded.value = []
+    page.value = 0
+    problem.value = String(e)
   } finally {
-    busy.value = false;
+    busy.value = false
   }
 }
 </script>
-
 <template>
   <Teleport to="body">
-    <div class="rules-backdrop" @click.self="!busy && emit('close')" @keydown.esc.stop="!busy && emit('close')">
-      <section class="workbench-modal folder-rules" role="dialog" aria-label="設定資料夾規則" aria-modal="true">
+    <div
+      v-show="!manage"
+      class="rules-backdrop"
+      @click.self="!busy && emit('close')"
+      @keydown.esc.stop="!busy && emit('close')"
+    >
+      <section class="workbench-modal folder-rules" role="dialog" aria-modal="true" :aria-label="title">
         <header>
-          <h2>資料夾規則</h2>
-          <div class="rule-path" :title="path">{{ path }}</div>
+          <h2>{{ title }}</h2>
+          <div class="rule-path">{{ manual ? '已選取 ' + paths?.length + ' 個項目' : path }}</div>
         </header>
-        <div v-if="pending" class="hint">正在載入規則集…</div>
-        <fieldset v-else-if="settings" :disabled="busy">
-          <label>預設標籤規則集
-            <select v-model="presetId" autofocus>
-              <option :value="null">{{ settings.parent ? '沿用上層規則' : '未指定（允許繼承）' }}</option>
-              <option :value="0">停用此資料夾及子資料夾的繼承</option>
-              <option v-if="presetId === -1" :value="-1" disabled>{{ settings.local?.presetDisplayName }}（本機缺少此規則集）</option>
-              <option v-for="t in itemTypes" :key="t.id" :value="t.id">{{ t.icon }} {{ t.displayName }}</option>
-            </select>
-          </label>
-          <div v-if="inheritedMissing || presetId === -1" class="warning">原本的規則集已刪除或尚未移轉，請重新指定。</div>
-          <div v-if="presetId === null && settings.parent" class="hint">
-            繼承自 {{ settings.parent }} · {{ selected?.displayName ?? settings.inherited?.presetDisplayName }}
+        <fieldset :disabled="busy || pending">
+          <div class="heading">
+            <strong>{{ manual ? '解析規則集' : '綁定規則集' }}</strong>
+            <button @click="manage = true"><AppIcon name="settings" :size="14" /> 管理規則集</button>
           </div>
-          <template v-if="selected">
-            <div class="hint">{{ selected.tagRules.length }} 條規則 · {{ selected.extensions.join('、') || '所有副檔名' }}</div>
-            <label v-if="presetId !== null"><input v-model="recursive" type="checkbox">包含子資料夾</label>
-            <div v-if="presetId === null || recursive" class="hint">子資料夾若已指定其他規則或停用繼承，會略過該分支。</div>
-            <template v-if="hasRules">
-              <label><input v-model="existing" type="checkbox">立即套用至既有檔案</label>
-              <label><input v-model="clear" type="checkbox" :disabled="!existing">套用前清除所有標籤</label>
-              <div :class="clear ? 'warning' : 'hint'">
-                {{ clear ? '符合副檔名範圍的檔案會清除所有標籤，包含手動貼上的標籤。' : existing ? '只補上缺少的標籤，保留其他標籤。' : '既有檔案維持原樣，只處理日後新增的檔案。' }}
-              </div>
-            </template>
-            <div v-else class="hint">此規則集沒有規則，可在設定中新增。</div>
+          <div v-if="missing.length" class="warning">
+            找不到規則集「{{ missing.join('、') }}」，請重新選擇。
+          </div>
+          <div class="sets">
+            <label v-for="t in itemTypes" :key="t.id"
+              ><input type="checkbox" v-model="ids" :value="t.id" />{{ t.displayName }}
+              <span class="hint"
+                >{{ t.extensions.join('、') || '所有副檔名' }} · {{ t.tagRules.length }} 條規則</span
+              >
+            </label>
+          </div>
+          <template v-if="!manual">
+            <div class="row">
+              <strong>套用對象</strong><label><input type="checkbox" v-model="files" />檔案</label
+              ><label><input type="checkbox" v-model="folders" />資料夾名稱</label>
+            </div>
+            <label
+              ><input
+                type="checkbox"
+                v-model="recursive"
+                :disabled="!ids.length"
+              />同時將勾選的規則集加入所有子資料夾</label
+            >
+            <div class="row">
+              <strong>一併啟用</strong><label><input type="checkbox" v-model="enableTags" />標籤</label
+              ><label><input type="checkbox" v-model="enableThumbs" />縮圖</label>
+            </div>
+            <label
+              ><input type="checkbox" v-model="existing" :disabled="!ids.length" />立即解析現有項目</label
+            >
           </template>
-          <div v-else-if="!itemTypes.length" class="hint">請先到「標籤 → 標籤規則」新增規則集。</div>
+          <template v-if="run">
+            <div class="row">
+              <label><input type="radio" v-model="clear" :value="false" />新增標籤</label
+              ><label><input type="radio" v-model="clear" :value="true" />覆蓋所有標籤</label>
+            </div>
+            <div class="hint">重複標籤與無解析結果的項目會略過。</div>
+          </template>
           <div v-if="preview" class="plan" aria-live="polite">
-            <strong>預覽 · {{ preview.folders }} 個資料夾，{{ preview.files }} 個符合範圍，{{ preview.changes.length }} 個有變更</strong>
+            <strong
+              >共 {{ preview.files }} 個項目，將更新 {{ preview.changes.length - excluded.length }} 個</strong
+            >
             <div v-for="change in changes" :key="change.path" class="change">
-              <div>{{ change.path }}</div>
+              <label
+                ><input
+                  type="checkbox"
+                  :checked="!excluded.includes(change.path)"
+                  @change="
+                    excluded = excluded.includes(change.path)
+                      ? excluded.filter((p) => p !== change.path)
+                      : [...excluded, change.path]
+                  "
+                />{{ change.path }}</label
+              >
               <div v-if="change.added.length" class="add">新增 {{ change.added.join('、') }}</div>
               <div v-if="change.removed.length" class="warning">移除 {{ change.removed.join('、') }}</div>
             </div>
-            <div v-if="preview.changes.length > pageSize" class="pages">
-              <button :disabled="!page" @click="page--">上一頁</button>
-              {{ page + 1 }} / {{ Math.ceil(preview.changes.length / pageSize) }}
-              <button :disabled="(page + 1) * pageSize >= preview.changes.length" @click="page++">下一頁</button>
+            <div v-if="preview.changes.length > 50" class="pages">
+              <button :disabled="!page" @click="page--">上一頁</button>{{ page + 1 }} /
+              {{ Math.ceil(preview.changes.length / 50)
+              }}<button :disabled="(page + 1) * 50 >= preview.changes.length" @click="page++">下一頁</button>
             </div>
           </div>
         </fieldset>
-        <div v-if="problem" role="alert" class="warning">{{ problem }}</div>
+        <div class="warning" role="alert" v-if="problem">{{ problem }}</div>
         <footer>
-          <button :disabled="unavailable || !hasRules" @click="submit(true)">預覽</button>
-          <button :disabled="busy" @click="emit('close')">取消</button>
-          <button class="primary" :disabled="unavailable" @click="submit(false)">{{ busy ? '處理中…' : '儲存' }}</button>
+          <button @click="emit('close')" :disabled="busy">取消</button>
+          <button v-if="!manual && !existing && ids.length" :disabled="blocked" @click="reapply">
+            重新解析現有項目…
+          </button>
+          <button class="primary" :disabled="blocked" @click="submit">
+            {{ busy ? '處理中…' : run && !preview ? '預覽' : manual ? '套用標籤' : '儲存' }}
+          </button>
         </footer>
       </section>
     </div>
   </Teleport>
+  <RuleManager v-if="manage" @close="reload" @categorySaved="reset" />
 </template>
-
 <style scoped>
 .rules-backdrop {
   position: fixed;
@@ -173,11 +278,30 @@ async function submit(previewOnly: boolean) {
   font-size: 0.88rem;
   overflow-wrap: anywhere;
 }
-h2 { margin: 0 0 6px; font-size: 1.1rem; }
-fieldset { padding: 0; margin: 0; border: 0; min-width: 0; display: grid; gap: 12px; }
-.rule-path, .hint { color: var(--content-secondary); font-size: 0.8rem; }
-label { display: flex; align-items: center; gap: 10px; }
-button, select {
+h2 {
+  margin: 0 0 6px;
+  font-size: 1.1rem;
+}
+fieldset {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+}
+.rule-path,
+.hint {
+  color: var(--content-secondary);
+  font-size: 0.8rem;
+}
+label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+button,
+select {
   border: 1px solid var(--line-default);
   color: var(--content-primary);
   background: var(--surface-input);
@@ -185,14 +309,81 @@ button, select {
   border-radius: var(--radius-sm);
   cursor: pointer;
 }
-select { flex: 1; min-width: 0; }
-.warning { color: var(--color-danger); }
-.add { color: var(--accent); }
-.plan { max-height: 35vh; overflow: auto; padding: 12px; background: var(--surface-raised); }
-.change { padding: 8px 0; border-bottom: 1px solid var(--line-subtle); }
-footer, .pages { display: flex; gap: 8px; justify-content: flex-end; align-items: center; }
-.primary { border-color: var(--accent); color: var(--accent); }
-button:hover { background: var(--surface-hover); }
-button:disabled { cursor: default; opacity: 0.5; }
-footer > button:first-child { margin-right: auto; }
+select {
+  flex: 1;
+  min-width: 0;
+}
+.warning {
+  color: var(--color-danger);
+}
+.add {
+  color: var(--accent);
+}
+.plan {
+  max-height: 35vh;
+  overflow: auto;
+  padding: 12px;
+  background: var(--surface-raised);
+}
+.change {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line-subtle);
+}
+footer,
+.pages {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  align-items: center;
+}
+.primary {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+button:hover {
+  background: var(--surface-hover);
+}
+button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.row,
+.heading {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.heading button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+footer > button:first-child {
+  margin-right: auto;
+}
+.heading,
+.sets label {
+  justify-content: space-between;
+}
+.sets {
+  max-height: 24vh;
+  overflow: auto;
+}
+.sets label {
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--line-subtle);
+}
+.sets span {
+  margin-left: auto;
+}
+input {
+  accent-color: var(--accent);
+}
+.pages {
+  position: sticky;
+  bottom: 0;
+  background: var(--surface-panel);
+}
 </style>

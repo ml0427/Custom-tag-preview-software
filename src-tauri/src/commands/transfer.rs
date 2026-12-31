@@ -21,6 +21,14 @@ pub use batch::*;
 mod tests;
 
 static FILE_OPERATION: Mutex<()> = Mutex::new(());
+// Never wait on the window thread, even while a transfer awaits a conflict choice.
+pub(crate) fn file_operation_running() -> bool {
+    matches!(
+        FILE_OPERATION.try_lock(),
+        Err(std::sync::TryLockError::WouldBlock)
+    )
+}
+
 pub(super) fn exclusive() -> Result<MutexGuard<'static, ()>> {
     FILE_OPERATION
         .try_lock()
@@ -445,6 +453,33 @@ impl<'a> Job<'a> {
         }
         Ok(())
     }
+    fn available_copy(&mut self, dest: &Path, directory: bool, in_place: bool) -> Result<PathBuf> {
+        let name = file_name(dest)?;
+        let stem = if directory {
+            name.as_str()
+        } else {
+            dest.file_stem().and_then(|s| s.to_str()).unwrap_or(&name)
+        };
+        let extension = &name[stem.len()..];
+        let label = if in_place { " - 複製" } else { "" };
+        let first = if in_place { 1 } else { 2 };
+        for n in first..=1_000_000 {
+            if n % 64 == 0 {
+                self.step(0)?;
+            }
+            let number = if n == 1 {
+                String::new()
+            } else {
+                format!(" ({n})")
+            };
+            let candidate = dest.with_file_name(format!("{stem}{label}{number}{extension}"));
+            if !candidate.try_exists()? {
+                validate_path(&candidate)?;
+                return Ok(candidate);
+            }
+        }
+        bail!("找不到可用檔名")
+    }
     fn choose(
         &mut self,
         source: &Path,
@@ -454,29 +489,18 @@ impl<'a> Job<'a> {
         if !dest.try_exists()? {
             return Ok(Some(dest));
         }
-        if move_it && key(source) == key(&dest) {
-            return Ok(None);
+        if key(source) == key(&dest) {
+            if move_it {
+                return Ok(None);
+            }
+            // Copying in place never replaces the original, even with "apply to all".
+            return self.available_copy(&dest, source.is_dir(), true).map(Some);
         }
         let collision = undo::stamp(&dest)?;
         let choice = self.decision(source, &dest)?;
         match choice.as_str() {
             "skip" => return Ok(None),
-            "keepBoth" => {
-                let name = file_name(&dest)?;
-                let stem = if source.is_dir() {
-                    name.as_str()
-                } else {
-                    dest.file_stem().and_then(|s| s.to_str()).unwrap_or(&name)
-                };
-                let suffix = &name[stem.len()..];
-                for n in 2..=1_000_000 {
-                    let proposed = dest.with_file_name(format!("{stem} ({n}){suffix}"));
-                    if !proposed.try_exists()? {
-                        return Ok(Some(proposed));
-                    }
-                }
-                bail!("找不到可用檔名")
-            }
+            "keepBoth" => return self.available_copy(&dest, source.is_dir(), false).map(Some),
             "replace" => {
                 ensure!(
                     key(&fs::canonicalize(source)?) != key(&fs::canonicalize(&dest)?),
@@ -586,12 +610,17 @@ impl<'a> Job<'a> {
                 "不能將資料夾放入自身或子目錄"
             );
         }
+        let original_target = target.clone();
         let Some(dest) = self.choose(source, target, moving)? else {
             return Ok(None);
         };
         self.p.destination = dest.display().to_string();
         self.step(0)?;
         let replace = dest.try_exists()?;
+        ensure!(
+            !replace || dest == original_target,
+            "副本名稱已被使用，請重新複製"
+        );
         ensure!(
             !replace || (!link && is_dir) == dest.is_dir(),
             "無法以檔案取代資料夾，請保留兩者"
@@ -723,11 +752,7 @@ impl<'a> Job<'a> {
             );
             let had_record = doc.files.remove(&actual).is_some() | doc.evaluated.remove(&actual);
             let managed = lib.policy.managed(folder);
-            let (extra, hits) = if managed {
-                super::destination_tags(&lib, &dest)?
-            } else {
-                Default::default()
-            };
+            let (extra, hits) = super::destination_tags(&lib, &dest)?;
             let mut entry = current;
             let valid_cover = before.cover == entry.cover;
             entry.tags.extend(extra);
@@ -735,7 +760,7 @@ impl<'a> Job<'a> {
             if entry.meaningful() {
                 doc.files.insert(file_name(&dest)?, entry.clone());
             }
-            if managed && super::folder_rule_presets::effective(&lib, folder)?.is_some() {
+            if super::folder_rule_presets::effective(&lib, folder)?.is_some() {
                 doc.evaluated.insert(file_name(&dest)?);
             }
             if had_record || entry.meaningful() || doc.evaluated.contains(&file_name(&dest)?) {
@@ -793,7 +818,7 @@ impl<'a> Job<'a> {
         Ok(Some(dest))
     }
     fn apply_tree(&mut self, source: &Path, dest: &Path) -> Result<()> {
-        use super::folder_rule_presets::{active_type, effective, enabled_for};
+        use super::folder_rule_presets::{effective, Compiled};
         for e in walkdir::WalkDir::new(dest).into_iter().filter_entry(|e| {
             !e.file_name().eq_ignore_ascii_case(".ctp")
                 && !e.file_name().to_string_lossy().starts_with(".ctp-tmp-")
@@ -810,19 +835,11 @@ impl<'a> Job<'a> {
             let mut hits = BTreeSet::new();
             let from = source.join(dir.strip_prefix(dest)?);
             let managed = self.store.lock()?.policy.managed(dir);
-            let rules = if managed {
+            let rules = {
                 let lib = self.store.lock()?;
-                if let Some(preset) = effective(&lib, dir)? {
-                    let kind = active_type(&lib, &preset).context("目的地規則集不存在")?;
-                    Some((
-                        kind.extensions.clone(),
-                        super::rules::compile(&kind.tag_rules)?,
-                    ))
-                } else {
-                    None
-                }
-            } else {
-                None
+                effective(&lib, dir)?
+                    .map(|p| Compiled::new(&lib, &p))
+                    .transpose()?
             };
             for file in fs::read_dir(dir)? {
                 self.step(0)?;
@@ -832,11 +849,9 @@ impl<'a> Job<'a> {
                 }
                 let p = file.path();
                 let name = file_name(&p)?;
-                let extra = if let Some((_, matchers)) =
-                    rules.as_ref().filter(|(exts, _)| enabled_for(&name, exts))
-                {
+                let extra = if let Some(rules) = &rules {
                     changed |= doc.evaluated.insert(name.clone());
-                    super::rules::evaluate_grouped(matchers, &name, &mut hits)
+                    rules.labels(&name, false, &mut hits)
                 } else {
                     vec![]
                 };

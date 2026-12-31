@@ -490,7 +490,7 @@ mod batch_tests {
     use std::fs;
 
     #[test]
-    fn three_by_three_idempotent_and_clear_preserves_note() -> Result<()> {
+    fn three_by_three_idempotent_and_clear_preserves_category() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let mut lib = Library::managed_fixture(tmp.path().join("app"))?;
         let paths: Vec<_> = ["a.zip", "b.zip", "c.zip"]
@@ -502,7 +502,7 @@ mod batch_tests {
         }
         lib.edit(&paths[0], |e| {
             e.tags.push("original".into());
-            e.note = "untouched".into();
+            e.category = Some("untouched".into());
         })?;
         let labels = BTreeSet::from(["A".into(), "B".into(), "C".into()]);
         let mut repeated = paths.clone();
@@ -516,7 +516,7 @@ mod batch_tests {
         }
         let cleared = multi(&mut lib, paths.clone(), BTreeSet::new(), "clear")?;
         assert_eq!(cleared.updated.len(), 3);
-        assert_eq!(lib.item(&paths[0])?.note.as_deref(), Some("untouched"));
+        assert_eq!(lib.item(&paths[0])?.category.as_deref(), Some("untouched"));
         assert!(lib.item(&paths[0])?.tags.is_empty());
         Ok(())
     }
@@ -579,7 +579,7 @@ mod batch_tests {
     }
 
     #[test]
-    fn mixed_permissions_preserve_read_only_names_ids_and_associations() -> Result<()> {
+    fn damaged_metadata_preserves_names_ids_and_associations() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let store = Store::open(tmp.path().join("app"))?;
         let mut lib = store.lock()?;
@@ -592,6 +592,7 @@ mod batch_tests {
             atomic_json(&ensure_ctp(dir)?.join("metadata.json"), &data)?;
             lib.ingest(dir, &data)?;
         }
+        fs::write(fixed.join(".ctp/metadata.json"), "unreadable")?;
         let original = fs::read(fixed.join(".ctp/metadata.json"))?;
         let id = lib.tags[0].id;
         lib.policy.set(&editable, Some(crate::policy::Mode::Tags))?;

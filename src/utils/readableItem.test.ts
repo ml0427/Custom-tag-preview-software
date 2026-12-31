@@ -21,7 +21,6 @@ const dbItem = (overrides: Partial<Item> = {}): Item => ({
   fileModifiedAt: 1_779_340_800,
   coverCachePath: null,
   fingerprint: null,
-  note: null,
   category: 'comic',
   existsOnDisk: true,
   missingSince: null,

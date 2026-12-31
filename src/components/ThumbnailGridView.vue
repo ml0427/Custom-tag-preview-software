@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useMarqueeSelection } from '../composables/useMarqueeSelection'
 import { ref, reactive, computed, watch, onBeforeUnmount, onMounted, onUnmounted, nextTick } from 'vue';
 import { type Item, type FileItem, type Tag } from '../api';
 import { useItemTypes } from '../composables/useItemTypes';
@@ -10,6 +11,7 @@ import { isReadableFileItem } from '../utils/readableItem';
 import { pathKey } from '../utils/pathKey';
 import { revealRowTop, type Density } from '../composables/useGalleryViewState';
 import { useVirtualGrid } from '../composables/useVirtualGrid';
+import { useTagVisibility } from '../composables/useTagVisibility';
 import ThumbnailCard from './ThumbnailCard.vue';
 
 import { useFileTargets } from '../composables/useFileTargets';
@@ -36,6 +38,7 @@ const emit = defineEmits<{
   (e: 'action', action: string, item: FileItem): void;
   (e: 'openTab', path: string): void;
   (e: 'dropApplied'): void;
+  (e: 'boxSelect', paths: string[]): void;
   (e: 'click', item: FileItem, event: MouseEvent): void;
   (e: 'dblclick', item: FileItem): void;
   (e: 'randomOpen'): void;
@@ -89,8 +92,10 @@ const MAX_ARCHIVE_PAGE_COUNT_LOADS = 4;
 const outerRef = ref<HTMLElement | null>(null);
 const cardRefs = ref<Record<string, any>>({});
 const virtualItems = computed(() => props.items);
+const showTags = useTagVisibility();
 const virtualGrid = useVirtualGrid(virtualItems, outerRef, {
   paddingInline: 4, overscanRows: 3,
+  showTags: () => showTags.value,
   layout: () => props.view.layout, coverSize: () => props.coverSize, density: () => props.density,
 });
 const metrics = virtualGrid.metrics;
@@ -469,10 +474,20 @@ const { drag, hover, leave, drop, menu, over, hint } = useFileTargets(
 );
 const rename = (item: FileItem) => cardRefs.value[item.path]?.startRename();
 defineExpose({ restoreScrollPosition, captureScrollPosition, rename });
+const { box, startMarquee, suppressMarqueeClick } = useMarqueeSelection(
+  props, paths => emit('boxSelect', paths), outer => {
+    const style = getComputedStyle(outer);
+    const cell = outer.querySelector('.thumb-grid-cell');
+    return { top: parseFloat(style.paddingTop), left: parseFloat(style.paddingLeft),
+      width: cell?.getBoundingClientRect().width ?? 0, height: virtualRowHeight.value,
+      columns: virtualColumnCount.value, inset: detailedIcons.value ? 4 : 0 };
+  },
+);
 </script>
 
 <template>
-  <div class="thumb-grid-outer" ref="outerRef" tabindex="0" role="listbox" aria-label="檔案與資料夾" aria-multiselectable="true" @keydown="handleKeydown" @scroll.passive="handleOuterScroll" @contextmenu.prevent>
+  <div class="thumb-grid-outer" ref="outerRef" tabindex="0"
+    @pointerdown="startMarquee" @click.capture="suppressMarqueeClick" @dblclick.capture="suppressMarqueeClick" role="listbox" aria-label="檔案與資料夾" aria-multiselectable="true" @keydown="handleKeydown" @scroll.passive="handleOuterScroll" @contextmenu.prevent>
     <div class="thumb-grid-spacer" :style="{ height: virtualTopSpacerHeight + 'px' }" aria-hidden="true"></div>
     <div
       class="thumb-grid"
@@ -520,6 +535,7 @@ defineExpose({ restoreScrollPosition, captureScrollPosition, rename });
       </div>
     </div>
     <div class="thumb-grid-spacer" :style="{ height: virtualBottomSpacerHeight + 'px' }" aria-hidden="true"></div>
+    <div v-if="box" class="selection-rectangle" :style="box" aria-hidden="true"></div>
   </div>
 
   <Teleport to="body">
@@ -536,9 +552,9 @@ defineExpose({ restoreScrollPosition, captureScrollPosition, rename });
       <button v-if="contextMenu.item && canRead(contextMenu.item)" class="ctx-item" @click="emit('read', contextMenu.item!); hideContextMenu()">開啟閱讀模式</button>
       <button class="ctx-item" @click="emit('showDetails', contextMenu.item!); hideContextMenu()">預覽窗格</button>
       <div class="ctx-divider"></div>
-      <button class="ctx-item" @click="emit('detail', contextMenu.item!); hideContextMenu()">{{ contextMenu.item?.isDir ? '編輯標籤與備註…' : '編輯標籤…' }}</button>
+      <button class="ctx-item" @click="emit('detail', contextMenu.item!); hideContextMenu()">{{ contextMenu.item?.isDir ? '編輯標籤…' : '編輯標籤…' }}</button>
       <template v-if="contextMenu.item?.isDir">
-        <button class="ctx-item" @click="emit('folderRules', contextMenu.item!.path); hideContextMenu()">設定資料夾規則…</button>
+        <button class="ctx-item" @click="emit('folderRules', contextMenu.item!.path); hideContextMenu()">資料夾標籤套用規則設定…</button>
         <button class="ctx-item" @click="emit('rebuild', contextMenu.item!.path); hideContextMenu()">重建此目錄的標籤索引…</button>
       </template>
       <button class="ctx-item" @click="applyRulesForItem(contextMenu.item!)">套用標籤規則</button>
@@ -554,6 +570,7 @@ defineExpose({ restoreScrollPosition, captureScrollPosition, rename });
 [data-over="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
 .drag-hint { position: fixed; z-index: 1500; bottom: 42px; left: 50%; padding: 8px 12px; background: var(--surface-raised); color: var(--accent); border: 1px solid var(--accent-border); border-radius: 5px; pointer-events: none; }
 .thumb-grid-outer {
+  position: relative;
   width: 100%;
   flex: 1;
   min-height: 0;

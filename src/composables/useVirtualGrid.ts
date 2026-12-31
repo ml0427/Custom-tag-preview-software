@@ -16,6 +16,7 @@ export interface VirtualGridOptions {
   overscanRows?: number;
   coverSize?: () => number;
   density?: () => Density;
+  showTags?: () => boolean;
   layout?: () => View['layout'];
   paddingInline?: number;
 }
@@ -26,6 +27,7 @@ export function getGridMetrics(
   layout: View['layout'],
   coverSize: number,
   density: Density = 'standard',
+  showTags = false,
 ) {
   const available = Number.isFinite(width) && width > 0 ? Math.floor(width) : 1;
   const rows = (icon: number, pitch: number, target?: number) => {
@@ -42,7 +44,8 @@ export function getGridMetrics(
   const icon = Number.isFinite(coverSize) && coverSize > 0 ? Math.round(coverSize) : fallback;
   const target = Math.max(98, icon + 20);
   const columns = Math.max(1, Math.floor(available / target));
-  const info = density === 'cover' ? 0 : density === 'organize' ? 106 : 42;
+  // Organize already reserves a tag row. Standard uses 22px plus a 4px gap.
+  const info = density === 'cover' ? 0 : density === 'organize' ? 106 : 42 + (showTags ? 26 : 0);
   return { columns, icon, pitch: icon + info + 12, track: 'min(100%, ' + target + 'px)' };
 }
 
@@ -98,7 +101,7 @@ export function useVirtualGrid<T>(
   const viewportHeight = ref(0);
   const scrollTop = ref(0);
   const metrics = computed(() => getGridMetrics(
-    containerWidth.value, options.layout?.(), options.coverSize?.() ?? 0, options.density?.(),
+    containerWidth.value, options.layout?.(), options.coverSize?.() ?? 0, options.density?.(), options.showTags?.(),
   ));
   const columnCount = computed(() => metrics.value.columns);
   const rowHeight = computed(() => metrics.value.pitch);

@@ -12,7 +12,7 @@ fn fixture() -> Result<(TempDir, Store, PathBuf, PathBuf)> {
         fs::write(&p, b"abc")?;
         store.lock()?.edit(&p, |e| {
             e.tags = vec!["工作".into()];
-            e.note = name.into();
+            e.category = Some(name.into());
             e.cover = Some("cover.jpg".into());
         })?;
     }
@@ -54,7 +54,10 @@ fn async_visible_before_disk_and_interruptible() -> Result<()> {
         let mut lib = s.lock()?;
         assert!(lib.sync.busy());
         assert_eq!(lib.read(&src)?.files.len(), 2);
-        assert_eq!(lib.read(&dst)?.files["a.txt"].note, "a.txt");
+        assert_eq!(
+            lib.read(&dst)?.files["a.txt"].category.as_deref(),
+            Some("a.txt")
+        );
         assert!(lib.rows.contains_key(&key(&dst.join("a.txt"))));
         assert!(!lib.rows.contains_key(&key(&src.join("a.txt"))));
         assert_eq!(lib.item(&dst.join("a.txt"))?.tags.len(), 1);
@@ -144,21 +147,29 @@ fn external_metadata_conflict_is_preserved_and_retry_works() -> Result<()> {
     submit(&s, &src, &dst, false)?;
     let path = storage::ensure_ctp(&dst)?.join("metadata.json");
     let mut doc = Metadata::default();
-    doc.folder.note = "external".into();
+    doc.folder.category = Some("external".into());
     atomic_json(&path, &doc)?;
     release(&s)?;
     assert!(s.settled().is_err());
-    assert_eq!(read_metadata(&dst)?.folder.note, "external");
+    assert_eq!(
+        read_metadata(&dst)?.folder.category.as_deref(),
+        Some("external")
+    );
     let unrelated = t.path().join("unrelated");
     fs::create_dir(&unrelated)?;
     let other = unrelated.join("other");
     fs::write(&other, b"other")?;
-    s.run(|lib| lib.edit(&other, |e| e.note = "unrelated".into()))
+    s.run(|lib| lib.edit(&other, |e| e.category = Some("unrelated".into())))
         .unwrap();
     assert!(s
-        .run(|lib| lib.edit(&dst.join("a.txt"), |e| e.note = "conflict".into()))
+        .run(|lib| lib.edit(&dst.join("a.txt"), |e| e.category = Some("conflict".into())))
         .is_err());
-    assert_eq!(read_metadata(&unrelated)?.files["other"].note, "unrelated");
+    assert_eq!(
+        read_metadata(&unrelated)?.files["other"]
+            .category
+            .as_deref(),
+        Some("unrelated")
+    );
     assert!(t.path().join("app").join(LOG).exists());
     fs::remove_file(&path)?;
     s.recover_moves(None)?;

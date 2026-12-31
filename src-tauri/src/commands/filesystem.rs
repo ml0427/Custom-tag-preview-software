@@ -2,10 +2,30 @@
 pub async fn open_file(path: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("explorer.exe")
-            .arg(&path)
-            .spawn()
-            .map_err(|e| format!("開啟檔案失敗: {}", e))?;
+        use windows::{
+            core::{HSTRING, PCWSTR},
+            Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        };
+        let target = Path::new(&path);
+        if !target.is_absolute() || !target.exists() {
+            return Err("找不到要開啟的項目".into());
+        }
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR::null(),
+                &HSTRING::from(&path),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result.0 as isize <= 32 {
+            return Err(format!(
+                "Windows 無法開啟檔案（代碼 {}）",
+                result.0 as isize
+            ));
+        }
     }
     #[cfg(target_os = "macos")]
     {
@@ -157,26 +177,6 @@ pub async fn record_item_open(path: String, store: State<'_, Store>) -> Result<(
         atomic_json(&lib.root.join("history.json"), &history)?;
         lib.history = history;
         Ok(())
-    })
-}
-#[tauri::command]
-pub async fn set_item_note(
-    id: i64,
-    note: String,
-    previous: Option<String>,
-    store: State<'_, Store>,
-) -> Result<(), String> {
-    store.run(|lib| {
-        lib.try_edit(&lib.path(id)?, |e| {
-            if let Some(previous) = previous {
-                ensure!(
-                    e.note == previous || e.note == note,
-                    "備註已在其他位置修改，請重新開啟核對。未儲存的內容仍在編輯框。"
-                );
-            }
-            e.note = note;
-            Ok(())
-        })
     })
 }
 #[tauri::command]

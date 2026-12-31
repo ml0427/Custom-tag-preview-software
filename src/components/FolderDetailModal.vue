@@ -3,7 +3,6 @@ import { ref, watch } from 'vue';
 import { api, type Item, type Tag } from '../api';
 import { useTagManager } from '../composables/useTagManager';
 import { useToast } from '../composables/useToast';
-import { useRenameTagSync } from '../composables/useRenameTagSync';
 import ScanWizardModal from './ScanWizardModal.vue';
 import DetailFormLayout from './DetailFormLayout.vue';
 import TagEditorField from './TagEditorField.vue';
@@ -21,9 +20,7 @@ const emit = defineEmits<{
 }>();
 
 const { show: showToast } = useToast();
-const { syncTagsAfterRename } = useRenameTagSync();
 const editName = ref('');
-const editNote = ref('');
 const isSaving = ref(false);
 const rulesOpen = ref(false);
 
@@ -41,7 +38,6 @@ watch(() => props.item, (item) => {
   if (item) {
     initTags(item.tags);
     editName.value = item.name;
-    editNote.value = item.note ?? '';
   }
 }, { immediate: true });
 
@@ -51,18 +47,12 @@ const saveChanges = async () => {
   try {
     const item = props.item;
     const newName = editName.value.trim();
-    const newNote = editNote.value.trim();
     let current = item;
     if (newName !== item.name) {
       current = await api.renameItem(item.id, newName);
-      await syncTagsAfterRename(item, current);
     }
-    try {
-      if (newNote !== (item.note ?? '')) await api.setItemNote(current.id, newNote, item.note ?? '');
-    } finally {
-      emit('updated');
-      if (current !== item) emit('close');
-    }
+    emit('updated');
+    if (current !== item) emit('close');
   } catch (e) {
     showToast('儲存失敗: ' + String(e), 'error');
   } finally {
@@ -95,12 +85,6 @@ const openFolder = async () => {
         <input v-model="editName" class="edit-input" @blur="saveChanges" @keydown.enter="saveChanges" />
       </div>
 
-      <div class="info-block">
-        <label>備註</label>
-        <textarea v-model="editNote" class="edit-input edit-textarea" rows="3"
-          @blur="saveChanges" placeholder="輸入備註..."></textarea>
-      </div>
-
       <TagEditorField
         :tags="localTags"
         v-model:tagInput="tagInput"
@@ -116,7 +100,7 @@ const openFolder = async () => {
     <template #right>
       <div class="actions">
         <h3>自動化</h3>
-        <button class="btn-open" @click="rulesOpen = true">設定資料夾規則…</button>
+        <button class="btn-open" @click="rulesOpen = true">資料夾標籤套用規則設定…</button>
         <ScanWizardModal v-if="rulesOpen" :path="item.path" @close="rulesOpen = false" @applied="emit('updated')" />
       </div>
 

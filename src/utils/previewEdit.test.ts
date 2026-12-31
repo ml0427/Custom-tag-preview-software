@@ -11,7 +11,6 @@ const item = (overrides: Partial<Item>): Item => ({
   fileModifiedAt: 1_779_340_800,
   coverCachePath: null,
   fingerprint: null,
-  note: null,
   category: 'comic',
   existsOnDisk: true,
   missingSince: null,
@@ -23,18 +22,17 @@ const item = (overrides: Partial<Item>): Item => ({
 });
 
 describe('getPreviewEditCapabilities', () => {
-  it('enables file notes and ZIP cover editing without folder-only automation', () => {
+  it('enables file tags and ZIP cover editing without folder-only automation', () => {
     expect(getPreviewEditCapabilities(item({ itemType: 'file' }), 'full')).toEqual({
       canEditName: true,
       canEditTags: true,
-      canEditNote: true,
       canEditCategory: false,
       canEditFolderRules: false,
       canEditCoverImages: true,
     });
   });
 
-  it('enables folder note and automation fields without file-only category or cover images', () => {
+  it('enables folder tags and automation fields without file-only category or cover images', () => {
     expect(getPreviewEditCapabilities(item({
       itemType: 'folder',
       path: 'C:/Library/Series',
@@ -44,19 +42,21 @@ describe('getPreviewEditCapabilities', () => {
     }), 'full')).toEqual({
       canEditName: true,
       canEditTags: true,
-      canEditNote: true,
       canEditCategory: false,
       canEditFolderRules: true,
       canEditCoverImages: false,
     });
   });
 
-  it('allows manual tags and notes in tags-only folders but no automatic rules', () => {
+  it('keeps folder rules independent of tags and limits cover editing to thumbnails', () => {
     expect(getPreviewEditCapabilities(item({ itemType: 'folder' }), 'tags')).toMatchObject({
-      canEditName: true, canEditTags: true, canEditNote: true, canEditFolderRules: false, canEditCoverImages: false,
+      canEditName: true, canEditTags: true, canEditFolderRules: true, canEditCoverImages: false,
     });
     expect(getPreviewEditCapabilities(item({ path: 'C:/Library/圖片.CbZ' }), 'tags')).toMatchObject({
-      canEditCoverImages: true, canEditNote: true, canEditTags: true,
+      canEditCoverImages: false, canEditTags: true,
+    });
+    expect(getPreviewEditCapabilities(item({}), 'thumbs')).toMatchObject({
+      canEditCoverImages: true, canEditTags: false,
     });
   });
 
@@ -66,11 +66,11 @@ describe('getPreviewEditCapabilities', () => {
 
   it('keeps rename available in browse mode and does not expose metadata editing until permissions are known', () => {
     const readOnly = {
-      canEditName: true, canEditTags: false, canEditNote: false, canEditCategory: false,
+      canEditName: true, canEditTags: false, canEditCategory: false,
       canEditFolderRules: false, canEditCoverImages: false,
     };
     expect(getPreviewEditCapabilities(item({}))).toEqual(readOnly);
-    expect(getPreviewEditCapabilities(item({ itemType: 'folder' }), 'browse')).toEqual(readOnly);
+    expect(getPreviewEditCapabilities(item({ itemType: 'folder' }), 'browse')).toEqual({ ...readOnly, canEditFolderRules: true });
     expect(getPreviewEditCapabilities(item({ existsOnDisk: false }), 'full')).toEqual({ ...readOnly, canEditName: false });
   });
 });

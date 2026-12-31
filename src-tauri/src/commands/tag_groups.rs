@@ -232,20 +232,16 @@ pub fn assign_groups(lib: &Library, hits: GroupHits) -> Result<()> {
 }
 
 pub fn destination_tags(lib: &Library, path: &Path) -> Result<(Vec<String>, GroupHits)> {
-    use super::folder_rule_presets::{active_type, effective, enabled_for};
+    use super::folder_rule_presets::{effective, Compiled};
     let mut hits = GroupHits::new();
     let dir = path.parent().context("目的目錄無效")?;
-    if !lib.policy.managed(dir) {
-        return Ok((vec![], hits));
-    }
-    let name = crate::storage::file_name(path)?;
-    if let Some(preset) = effective(lib, dir)? {
-        let kind = active_type(lib, &preset).context("目的地規則集不存在")?;
-        if enabled_for(&name, &kind.extensions) {
-            let rules = super::rules::compile(&kind.tag_rules)?;
-            let labels = super::rules::evaluate_grouped(&rules, &name, &mut hits);
-            return Ok((labels, hits));
-        }
+    if let Some(p) = effective(lib, dir)? {
+        let tags = Compiled::new(lib, &p)?.labels(
+            &crate::storage::file_name(path)?,
+            path.is_dir(),
+            &mut hits,
+        );
+        return Ok((tags, hits));
     }
     Ok((vec![], hits))
 }

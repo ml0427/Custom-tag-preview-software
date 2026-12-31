@@ -1,3 +1,4 @@
+import {useTagVisibility} from './useTagVisibility'
 import { computed, ref } from 'vue'
 import type { FileItem } from '../api'
 import { hasTagDrag, dropTags, tagDropLabel } from '../tagGroups'
@@ -12,6 +13,7 @@ export function useFileTargets(
   apply: (item: FileItem) => Promise<void>,
   fallback: (event:MouseEvent,item:FileItem) => void,
 ) {
+  const showTags=useTagVisibility()
   const over = ref('')
   const hint = ref('')
   const paths = (item: FileItem) => props.selectedPaths.includes(item.path) ? props.selectedPaths : [item.path]
@@ -47,10 +49,14 @@ export function useFileTargets(
   }
   const menu = async (e: MouseEvent,item: FileItem) => {
     e.stopPropagation()
+    if (hidden.value && props.selectedPaths.includes(item.path)) {
+      useToast().show('請先取消未顯示的選取項目')
+      return
+    }
     const selected = paths(item)
     if (!props.selectedPaths.includes(item.path)) choose(item)
     try {
-      const action = await contextMenu(selected,props.dir,item.isDir)
+      const action = await contextMenu(selected,props.dir,item.isDir,e,showTags.value)
       if (action === 'applyRules') return await apply(item)
       if (action === 'fallback') return fallback(e,item)
       if (action) command(action,item)

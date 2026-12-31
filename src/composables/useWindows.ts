@@ -60,7 +60,10 @@ export function useWindows() {
     current.value = tabs.value.length - 1
   }
   const close = (index: number) => {
-    if (tabs.value.length <= 1) return win.close()
+    if (tabs.value.length <= 1) {
+      save()
+      return win.close()
+    }
     tabs.value.splice(index, 1)
     if (index < current.value || current.value >= tabs.value.length) current.value--
   }
@@ -136,15 +139,18 @@ export function useWindows() {
       void watchFolders(paths).catch(error => show('目錄監聽失敗：' + String(error), 'error'))
     }, { immediate: true })
     window.addEventListener('pagehide', save)
-    unlisten.push(await win.onCloseRequested(e => {
-      if (job.id) { e.preventDefault(); job.background = false; return }
-      save()
+    window.addEventListener('blur', save)
+    // Native close must still work if the webview cannot respond.
+    unlisten.push(await win.listen('file-operation-close-blocked', () => {
+      if (job.id) job.background = false
+      else show('檔案操作進行中，請稍後再關閉視窗')
     }))
     return info.main
   }
   onBeforeUnmount(() => {
     save()
     window.removeEventListener('pagehide', save)
+    window.removeEventListener('blur', save)
     unlisten.forEach(fn => fn())
   })
   return { tabs, active, current, start, add, close, spawn, move }

@@ -6,6 +6,15 @@ use crate::{
 use tempfile::TempDir;
 
 #[test]
+fn window_close_blocked_only_while_file_operation_is_held() -> Result<()> {
+    let guard = exclusive()?;
+    assert!(file_operation_running());
+    drop(guard);
+    assert!(!file_operation_running());
+    Ok(())
+}
+
+#[test]
 fn cross_volume_merge_stashes_outside_source_and_cleans_up_on_exit() -> Result<()> {
     let (tmp, store, src, dest) = setup()?;
     let target = dest.join(src.file_name().unwrap());
@@ -97,6 +106,10 @@ fn move_between_folders_applies_destination_rule_after_preserving_tags() -> Resu
             preset_icon: t.icon.clone(),
             apply_to_subfolders: false,
             apply_to_files: true,
+            additional: vec![],
+            folders: false,
+            independent: true,
+            known_children: Default::default(),
             file_extensions: t.extensions.clone(),
         });
         lib.commit(&dest, data)?;
@@ -161,46 +174,29 @@ fn browse_allows_plain_rename_replace_move_and_undo_without_metadata() -> Result
 }
 
 #[test]
-fn browse_prevents_metadata_loss_before_publish_or_recycle() -> Result<()> {
+fn hidden_tags_survive_copy_and_rename() -> Result<()> {
     let (_base, store, src, dest) = browsing()?;
     let file = src.join("labeled");
-    let target = dest.join("labeled");
     fs::write(&file, b"new")?;
-    fs::write(&target, b"old")?;
-    store.lock()?.policy.set(&src, Some(Mode::Full))?;
     mark(&store, &file, "keep", 4)?;
-    for action in ["move", "copy"] {
-        assert_eq!(
-            run(&store, &[&file], &dest, action, "replace")?
-                .failed
-                .len(),
-            1
-        );
-        assert_eq!(run(&store, &[&src], &dest, action, "skip")?.failed.len(), 1);
-    }
-    assert!(!dest.join(".ctp").exists() && !dest.join("src").exists());
-    store.lock()?.policy.set(&src, None)?;
-    let id = store.lock()?.register(&file);
-    assert!(store
-        .run(|lib| super::super::items::rename(lib, id, "other"))
-        .is_err());
-    let doc = read_metadata(&src)?;
-    assert!(check_file_removal(&*store.lock()?, &file, &doc).is_err());
-    assert_eq!(doc.files["labeled"].note, "keep");
-    assert_eq!(fs::read(&file)?, b"new");
-    assert_eq!(fs::read(&target)?, b"old");
     assert_eq!(
-        run(&store, &[&target], &src, "copy", "replace")?
-            .failed
+        run(&store, &[&file], &dest, "copy", "skip")?
+            .completed
             .len(),
         1
     );
-    assert_eq!(fs::read(&file)?, b"new");
+    assert_eq!(read_metadata(&dest)?.files["labeled"].tags, ["keep"]);
+    let id = store.lock()?.register(&file);
+    store
+        .run(|lib| super::super::items::rename(lib, id, "other"))
+        .unwrap();
+    assert_eq!(read_metadata(&src)?.files["other"].tags, ["keep"]);
+    assert_eq!(fs::read(src.join("other"))?, b"new");
     Ok(())
 }
 
 #[test]
-fn changing_policy_blocks_undo_and_redo_without_losing_history() -> Result<()> {
+fn changing_visibility_does_not_block_undo_and_redo() -> Result<()> {
     let (_base, store, src, dest) = browsing()?;
     let file = src.join("labeled");
     let target = dest.join("labeled");
@@ -215,15 +211,19 @@ fn changing_policy_blocks_undo_and_redo_without_losing_history() -> Result<()> {
         1
     );
     store.wait_for_writer()?.policy.set(&src, None)?;
-    assert!(undo::perform(&store, false).is_err());
     assert!(target.exists() && !file.exists());
-    assert_eq!(read_metadata(&dest)?.files["labeled"].note, "keep");
+    assert_eq!(
+        read_metadata(&dest)?.files["labeled"].category.as_deref(),
+        Some("keep")
+    );
     store.lock()?.policy.set(&src, Some(Mode::Tags))?;
     undo::perform(&store, false)?;
     store.lock()?.policy.set(&dest, None)?;
-    assert!(undo::perform(&store, true).is_err());
     assert!(file.exists() && !target.exists());
-    assert_eq!(read_metadata(&src)?.files["labeled"].note, "keep");
+    assert_eq!(
+        read_metadata(&src)?.files["labeled"].category.as_deref(),
+        Some("keep")
+    );
     store.lock()?.policy.set(&dest, Some(Mode::Full))?;
     undo::perform(&store, true)?;
     assert!(target.exists() && !file.exists());
@@ -247,9 +247,13 @@ fn tags_only_preserves_labels_and_unknown_files_but_excludes_jpeg_cache() -> Res
     let output = dest.join("src");
     assert!(!src.exists() && !output.join(".ctp/thumbnails").exists());
     assert_eq!(fs::read(output.join(".ctp/extra"))?, b"preserve");
-    assert_eq!(read_metadata(&output)?.files["image.png"].note, "picture");
+    assert_eq!(
+        read_metadata(&output)?.files["image.png"]
+            .category
+            .as_deref(),
+        Some("picture")
+    );
     store.lock()?.policy.set(&dest, None)?;
-    assert!(undo::perform(&store, false).is_err());
     assert!(output.exists() && !src.exists());
     store.lock()?.policy.set(&dest, Some(Mode::Tags))?;
     undo::perform(&store, false)?;
@@ -275,7 +279,7 @@ fn single_cached_but_untagged_file_can_leave_managed_folder() -> Result<()> {
 }
 
 #[test]
-fn tags_only_suppresses_existing_auto_rules() -> Result<()> {
+fn tags_only_applies_existing_auto_rules() -> Result<()> {
     let (_base, store, src, dest) = browsing()?;
     let file = src.join("[標籤]漫畫.zip");
     fs::write(&file, b"data")?;
@@ -292,6 +296,10 @@ fn tags_only_suppresses_existing_auto_rules() -> Result<()> {
                 preset_icon: kind.icon.clone(),
                 apply_to_subfolders: false,
                 apply_to_files: true,
+                additional: vec![],
+                folders: false,
+                independent: true,
+                known_children: Default::default(),
                 file_extensions: kind.extensions.clone(),
             }),
             ..Default::default()
@@ -307,8 +315,8 @@ fn tags_only_suppresses_existing_auto_rules() -> Result<()> {
             .len(),
         1
     );
-    assert_eq!(fs::read(&path)?, before);
-    assert!(read_metadata(&dest)?.files.is_empty());
+    assert_ne!(fs::read(&path)?, before);
+    assert_eq!(read_metadata(&dest)?.files["[標籤]漫畫.zip"].tags, ["標籤"]);
     Ok(())
 }
 
@@ -343,11 +351,40 @@ fn mark(store: &Store, path: &Path, tag: &str, count: i64) -> Result<()> {
     let mut lib = store.lock()?;
     lib.edit(path, |entry| {
         entry.tags = vec![tag.into()];
-        entry.note = tag.into();
+        entry.category = Some(tag.into());
         entry.cover = Some("cover.jpg".into());
     })?;
     lib.history.insert(key(path), count);
     lib.save_history()
+}
+#[test]
+fn copy_in_place_keeps_extensions_metadata_and_numbered_copies() -> Result<()> {
+    let (_tmp, store, src, _) = setup()?;
+    let file = src.join("a.png");
+    let folder = src.join("v1.2");
+    let plain = src.join("README");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("page.txt"), b"body")?;
+    fs::write(&file, b"original")?;
+    fs::write(&plain, b"plain")?;
+    mark(&store, &file, "keep", 2)?;
+    let first = run(&store, &[&file, &folder, &plain], &src, "copy", "ask")?;
+    assert_eq!(first.completed.len(), 3);
+    assert_eq!(fs::read(src.join("v1.2 - 複製/page.txt"))?, b"body");
+    assert_eq!(fs::read(src.join("README - 複製"))?, b"plain");
+    assert_eq!(
+        read_metadata(&src)?.files["a - 複製.png"].tags,
+        vec!["keep"]
+    );
+    let second = run(&store, &[&file], &src, "copy", "replace")?;
+    assert_eq!(second.completed.len(), 1);
+    let copy = src.join("a - 複製 (2).png");
+    assert_eq!(fs::read(&copy)?, b"original");
+    undo::perform(&store, false)?;
+    assert!(!copy.exists());
+    assert_eq!(fs::read(&file)?, b"original");
+    assert_eq!(fs::read(src.join("a - 複製.png"))?, b"original");
+    Ok(())
 }
 #[test]
 fn transfer_keeps_both_and_undo_redo_the_entire_batch() -> Result<()> {
@@ -395,12 +432,18 @@ fn move_replace_preserves_originals_can_skip_and_guards_external_changes() -> Re
         1
     );
     assert!(!a.exists());
-    assert_eq!(read_metadata(&dest)?.files["A.zip"].note, "new");
+    assert_eq!(
+        read_metadata(&dest)?.files["A.zip"].category.as_deref(),
+        Some("new")
+    );
     assert_eq!(store.lock()?.history[&key(&b)], 3);
     undo::perform(&store, false)?;
     assert_eq!(fs::read(&a)?, b"new");
     assert_eq!(fs::read(&b)?, b"old");
-    assert_eq!(read_metadata(&dest)?.files["A.zip"].note, "old");
+    assert_eq!(
+        read_metadata(&dest)?.files["A.zip"].category.as_deref(),
+        Some("old")
+    );
     assert_eq!(store.lock()?.history[&key(&b)], 6);
     undo::perform(&store, true)?;
     fs::write(&b, b"changed after transfer")?;
@@ -432,8 +475,8 @@ fn directory_copy_preserves_metadata_and_prevents_recursive_copy() -> Result<()>
     );
     let copy = dest.join("原本");
     let metadata = read_metadata(&copy)?;
-    assert_eq!(metadata.folder.note, "資料夾");
-    assert_eq!(metadata.files["檔案.zip"].note, "檔案");
+    assert_eq!(metadata.folder.category.as_deref(), Some("資料夾"));
+    assert_eq!(metadata.files["檔案.zip"].category.as_deref(), Some("檔案"));
     assert_eq!(store.lock()?.history[&key(&copy.join("檔案.zip"))], 2);
     undo::perform(&store, false)?;
     assert!(!copy.exists() && src.exists());
@@ -491,7 +534,7 @@ fn undo_json_rule_group_and_history_are_shared_and_limited_to_50() -> Result<()>
         store
             .run(|lib| {
                 storage::atomic_json(&groups, &vec![i])?;
-                lib.edit(&a, |entry| entry.note = format!("{i}"))
+                lib.edit(&a, |entry| entry.category = Some(format!("{i}")))
             })
             .map_err(anyhow::Error::msg)?;
     }
@@ -499,12 +542,18 @@ fn undo_json_rule_group_and_history_are_shared_and_limited_to_50() -> Result<()>
         undo::perform(&store, false)?;
     }
     assert!(undo::perform(&store, false).is_err());
-    assert_eq!(read_metadata(&src)?.files["a"].note, "1");
+    assert_eq!(
+        read_metadata(&src)?.files["a"].category.as_deref(),
+        Some("1")
+    );
     assert_eq!(storage::load_json::<Vec<i32>>(&groups)?, Some(vec![1]));
     let mut external = Metadata::default();
-    external.folder.note = "other editor".into();
+    external.folder.category = Some("other editor".into());
     storage::atomic_json(&src.join(".ctp/metadata.json"), &external)?;
     assert!(undo::perform(&store, true).is_err());
-    assert_eq!(read_metadata(&src)?.folder.note, "other editor");
+    assert_eq!(
+        read_metadata(&src)?.folder.category.as_deref(),
+        Some("other editor")
+    );
     Ok(())
 }

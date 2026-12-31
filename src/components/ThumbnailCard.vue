@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useTagVisibility } from '../composables/useTagVisibility'
+const showTags = useTagVisibility()
 import { showExtensions } from '../composables/useExplorer'
 import { displayName, type View } from '../utils/explorer'
 import { computed, ref, nextTick } from 'vue';
@@ -65,13 +67,13 @@ const descriptive = computed(() => props.layout === 'tiles' || props.layout === 
 const horizontal = computed(() => compact.value || descriptive.value);
 const organize = computed(() => !horizontal.value && props.density === 'organize');
 const immersive = computed(() => !horizontal.value && props.density === 'cover');
-const tags = computed(() => props.dbItem?.tags ?? []);
+const tags = computed(() => showTags.value ? props.dbItem?.tags ?? [] : []);
 </script>
 
 <template>
   <div
     class="thumb-card archive-card"
-    :class="{ selected: isSelected, immersive, horizontal, descriptive, organize }"
+    :class="{ selected: isSelected, immersive, horizontal, descriptive, organize, 'with-tags': showTags && !horizontal && !immersive }"
     :data-layout="layout || 'large'"
     :title="item.path"
     role="option"
@@ -183,6 +185,12 @@ const tags = computed(() => props.dbItem?.tags ?? []);
   text-align: center;
   box-sizing: border-box;
 }
+.with-tags .thumb-info {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  text-align: left;
+}
 .thumb-name {
   overflow: hidden;
   font-size: clamp(12px, .8125rem, 16px);
@@ -208,7 +216,7 @@ const tags = computed(() => props.dbItem?.tags ?? []);
   padding: 2px 6px;
 }
 .horizontal .thumb-info { flex: 1; padding-top: 0; text-align: left; }
-.horizontal .thumb-meta { justify-content: flex-start; }
+.horizontal .thumb-meta, .with-tags .thumb-meta { justify-content: flex-start; }
 .horizontal .thumb-name { display: block; white-space: nowrap; text-overflow: ellipsis; }
 .horizontal .thumb-cover { width: var(--file-icon-size); }
 .descriptive { gap: 12px; padding-inline: 10px; }
@@ -233,22 +241,12 @@ const tags = computed(() => props.dbItem?.tags ?? []);
 }
 .thumb-tags {
   display: flex;
-  justify-content: center;
+  flex: none;
+  height: 22px;
+  margin-top: auto;
   gap: 3px;
   align-items: center;
   overflow: hidden;
-  margin-top: 3px;
-}
-.thumb-card:not(.organize) .thumb-tags {
-  position: absolute;
-  inset: auto 4px 50px;
-  opacity: 0;
-  pointer-events: none;
-  background: var(--surface-panel);
-}
-.thumb-card:not(.organize):is(:hover,:focus-within) .thumb-tags {
-  opacity: 1;
-  pointer-events: auto;
 }
 
 .mini-tag {
@@ -258,7 +256,9 @@ const tags = computed(() => props.dbItem?.tags ?? []);
   border-radius: var(--radius-sm);
   display: block;
   white-space: nowrap;
-  max-width: 70px;
+  min-width: 0;
+  max-width: 100%;
+  line-height: 18px;
   overflow: hidden;
   text-overflow: ellipsis;
   background: var(--accent-bg-subtle);

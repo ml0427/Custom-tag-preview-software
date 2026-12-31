@@ -49,7 +49,6 @@ const dbItem = (overrides: Partial<Item>): Item => ({
   fileModifiedAt: Math.floor(new Date('2026-05-21T10:00:00.000Z').getTime() / 1000),
   coverCachePath: null,
   fingerprint: null,
-  note: null,
   category: 'default',
   existsOnDisk: true,
   missingSince: null,

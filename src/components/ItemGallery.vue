@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useTagVisibility } from '../composables/useTagVisibility'
+const showTags = useTagVisibility()
 import { ref, computed, nextTick, onMounted, watch, onUnmounted } from 'vue';
 import { api, type Item, type FileItem, type Tag } from '../api';
 import PreviewPane from './PreviewPane.vue';
@@ -16,7 +18,6 @@ import { useTagShortcuts } from '../composables/useTagShortcuts';
 import { applyTags } from '../tagGroups';
 import { emptyFilter, filterIds, filterKey, toggleFilterTag, type GalleryFilter, type TagFilter } from '../utils/galleryFilters';
 import { useToast } from '../composables/useToast';
-import { useRenameTagSync } from '../composables/useRenameTagSync';
 import { useGalleryData } from '../composables/useGalleryData';
 import { useGallerySelection } from '../composables/useGallerySelection';
 import { changeLayout, resizeIcons, currentLayout } from '../utils/explorer';
@@ -57,8 +58,7 @@ const emit = defineEmits<{
   (e: 'editRules', ruleName?: string): void;
 }>();
 
-const { show: showToast } = useToast();
-const { syncTagsAfterRename } = useRenameTagSync();
+const { show: showToast,confirm } = useToast();
 
 const { sortBy, sortDir, viewMode, frequentMode, gallerySearch, density, coverSize, getScrollTop, setScrollTop } = useGalleryViewState(
   () => props.state
@@ -119,6 +119,7 @@ const {
   hiddenCount,
   visibleSelection,
   keepVisible,
+  reconcileDirectory,
   clearSelection,
   retainSelection,
   selectPath,
@@ -136,7 +137,7 @@ const busy = computed(() => isBatchTagging.value || isBatchDeleting.value || isL
 const canBatch = computed(() => selectedPaths.value.length > 0 && !busy.value && !loadError.value && !hiddenCount.value);
 
 const changeTag = async (input: Tag | string, add: boolean) => {
-  if (!canBatch.value || !externalChangesReady.value) return;
+  if (!showTags.value || !canBatch.value || !externalChangesReady.value) return;
   const ids = selectedItemsData.value.map(item => item.id);
   if (ids.length !== selectedPaths.value.length) {
     showToast('部分項目已變動，請重新整理後再試。', 'error');
@@ -172,7 +173,7 @@ const batchDelete = async () => {
   }
 };
 
-const ARCHIVE_EXTS = ['zip', 'rar', '7z', 'cbz', 'cbr'];
+
 const readerItem = ref<Item | null>(null);
 const pendingReveal = ref<string | null>(null);
 type ScrollRestorableView = {
@@ -229,7 +230,6 @@ const createReaderItemFromFile = (fileItem: FileItem): Item => ({
   fileModifiedAt: null,
   coverCachePath: null,
   fingerprint: null,
-  note: null,
   category: null,
   existsOnDisk: true,
   missingSince: null,
@@ -295,18 +295,8 @@ const handleFileItemDblClick = async (item: FileItem) => {
     return;
   }
 
-  if (await openReaderForFileItem(item)) {
-    await recordItemOpen(item.path);
-    return;
-  }
-
-  if (ARCHIVE_EXTS.includes(item.extension?.toLowerCase() ?? '')) {
-    await openSystemFile(item.path);
-  } else {
-    const dbItem = itemByPath.value.get(pathKey(item.path));
-    if (dbItem) openPreviewEdit(dbItem);
-    else await openSystemFile(item.path);
-  }
+  try { await openSystemFile(item.path); }
+  catch (error) { showToast('無法開啟檔案：' + String(error),'error'); }
 };
 
 const { isRandomOpening, openRandomItem } = useRandomOpen({
@@ -361,8 +351,7 @@ const handleContextRename = async (fileItem: FileItem, newName: string) => {
   const dbItem = await resolveItem(fileItem);
   if (!dbItem) return;
   try {
-    const updated = await api.renameItem(dbItem.id, newName);
-    await syncTagsAfterRename(dbItem, updated);
+    const updated=await api.renameItem(dbItem.id, newName);
     selectPath(updated.path);
     emit('itemUpdated');
     emit('tagsChanged');
@@ -478,8 +467,14 @@ const openDetails = (item: FileItem) => {
   quickOpen.value = false;
   return showDetails(item);
 };
+async function clearAllTags(){
+ const paths=[...visibleSelection.value]
+ if(!canBatch.value||!externalChangesReady.value||!paths.length||!showTags.value||!await confirm('清除選取的 '+paths.length+' 個項目的全部標籤？'))return
+ try{await applyTags(paths,[],'clear');await refresh();emit('tagsChanged')}
+ catch(e){showToast(String(e),'error')}
+}
 const openQuickTags = async () => {
-  if (!canBatch.value) return;
+  if (!showTags.value || !canBatch.value) return;
   previewTab.value = 'info';
   quickOpen.value = true;
   isPreviewOpen.value = true;
@@ -508,6 +503,10 @@ watch(() => selectedPaths.value.length, count => {
   if (!count) quickOpen.value = false;
 });
 watch(selectedPaths, paths => { props.state.selected = paths }, { flush: 'sync' });
+watch(fileItems, files => {
+  if (!props.sourcePath || props.tagFilter || readOnlySearch.value || isLoading.value || loadError.value) return;
+  reconcileDirectory(files);
+});
 watch(() => props.state, (state, old) => {
   retainSelection(state.selected);
   pendingReveal.value = state.path !== old.path ? props.returningFolder ?? null : null;
@@ -540,7 +539,7 @@ const command = async (action: string, target?: FileItem) => {
   if (action === 'rules' && props.sourcePath && !target) return emit('folderRules', props.sourcePath);
   if (action === 'rebuild' && props.sourcePath && !target) return emit('rebuild', props.sourcePath);
   if (action === 'pin' && props.sourcePath && !target) return togglePin(props.sourcePath);
-  const item = target ?? filteredFileItems.value.find(file => file.path === selectedFileItemPath.value);
+  const item = target ?? filteredFileItems.value.find(file => file.path === (action==='read'?visibleSelection.value[0]:selectedFileItemPath.value));
   if (item) {
     if (action === 'open') return handleFileItemDblClick(item);
     if (action === 'openTab' && item.isDir) return emit('openTab', item.path);
@@ -567,7 +566,7 @@ const command = async (action: string, target?: FileItem) => {
 const blankMenu = async () => {
   clearSelection();
   if (!props.sourcePath) return;
-  const action = await contextMenu([], props.sourcePath);
+  const action = await contextMenu([], props.sourcePath,false,undefined,showTags.value);
   if (action === 'fallback') showToast('無法載入 Windows 選單，請使用上方工具列。','error');
   else if (action) await command(action);
 };
@@ -609,8 +608,11 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
           </button>
         </div>
 
-        <details v-if="directoryWarnings.length" class="directory-warning" role="status">
-          <summary>有 {{ directoryWarnings.length }} 筆資料無法讀取或寫入，仍可繼續瀏覽</summary>
+        <div v-if="directoryWarnings.length === 1" class="directory-warning" role="status">
+          {{ directoryWarnings[0] }}
+        </div>
+        <details v-else-if="directoryWarnings.length" class="directory-warning" role="status">
+          <summary>有 {{ directoryWarnings.length }} 則警告，仍可瀏覽 · 展開查看原因</summary>
           <div v-for="warning in directoryWarnings" :key="warning">{{ warning }}</div>
         </details>
         <div v-if="externalChangesReady && externalChanges.length" class="external-change-banner">
@@ -671,6 +673,7 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
           :scrollStateKey="scrollContextKey"
           :initialScrollTop="initialScrollTop"
           :isRandomOpening="isRandomOpening"
+          @boxSelect="retainSelection"
           @click="handleGalleryItemClick"
           @dblclick="handleFileItemDblClick"
           @randomOpen="openRandomItem"
@@ -707,6 +710,7 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
           :density="density"
           :coverSize="coverSize"
           :isRandomOpening="isRandomOpening"
+          @boxSelect="retainSelection"
           @click="handleGalleryItemClick"
           @dblclick="handleFileItemDblClick"
           @randomOpen="openRandomItem"
@@ -757,7 +761,7 @@ const goUp = () => { if (parentPath.value) emit('navigateDir', parentPath.value)
       <PreviewPane ref="previewPane" :files="paneItems" :items="selectedItemsData" :itemByPath="itemByPath"
         :searchOnly="readOnlySearch" :allTags="allTags" :hidden="!!hiddenCount"
         :editing="previewTab === 'edit'" :quick="quickOpen" :busy="busy || !externalChangesReady"
-        @change="changeTag" @edit="toggleEditing" @open="openSystemFile"
+        @clear="clearAllTags" @change="changeTag" @edit="toggleEditing" @open="openSystemFile"
         @tagClick="emit('jumpToTag', $event.id)"
         @updated="emit('itemUpdated')" @tagsChanged="emit('tagsChanged')" @close="isPreviewOpen = false" />
     </div>

@@ -17,7 +17,6 @@ export interface Item {
     fileModifiedAt: number | null;   // Unix timestamp (seconds)
     coverCachePath: string | null;
     fingerprint: string | null;
-    note: string | null;
     category: string | null;
     existsOnDisk: boolean;
     missingSince: string | null;
@@ -97,6 +96,7 @@ export interface ItemTypeInput {
 }
 
 export interface FolderRulePreset {
+    additional?: FolderRulePreset[]; folders?: boolean; independent?: boolean;
     folderItemId: number;
     presetTypeId: number;
     presetName: string;
@@ -252,10 +252,6 @@ export const api = {
     // ── Item-level mutations ──────────────────────────────────────────────────
     async setItemCategory(id: number, category: string): Promise<void> {
         await invoke('set_item_category', { id, category });
-    },
-
-    async setItemNote(id: number, note: string, previous?: string): Promise<void> {
-        await invoke('set_item_note', { id, note, previous });
     },
 
     async trashItem(path: string, opts?: { allowMissing?: boolean }): Promise<void> {

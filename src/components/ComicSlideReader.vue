@@ -31,9 +31,9 @@ const autoplaySeconds = ref(3);
 const readerShellRef = ref<HTMLElement | null>(null);
 const isFullscreen = ref(false);
 const readerChromeVisible = ref(true);
-let autoplayTimer: ReturnType<typeof window.setTimeout> | null = null;
-let chromeHideTimer: ReturnType<typeof window.setTimeout> | null = null;
-let wheelTargetTimer: ReturnType<typeof window.setTimeout> | null = null;
+let autoplayTimer: number | null = null;
+let chromeHideTimer: number | null = null;
+let wheelTargetTimer: number | null = null;
 let wheelNavigationState = createReaderWheelState();
 
 const currentPage = computed(() => pages.value[pageIndex.value] ?? null);
@@ -370,7 +370,6 @@ onUnmounted(() => {
       @contextmenu.capture.prevent.stop
       @dblclick.capture.prevent.stop
       @mousemove="showReaderChrome"
-      @selectstart.capture.prevent.stop
       @dragstart.capture.prevent.stop
     >
       <div class="reader-chrome-zone reader-chrome-zone-top" @mouseenter="showReaderChrome"></div>
@@ -451,11 +450,6 @@ onUnmounted(() => {
   grid-template-rows: auto 1fr auto;
   background: #08090b;
   color: #f4f1ea;
-  user-select: none;
-}
-
-.reader-shell * {
-  user-select: none;
 }
 
 .reader-shell.is-fullscreen {

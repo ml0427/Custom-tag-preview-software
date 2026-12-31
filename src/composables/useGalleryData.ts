@@ -102,7 +102,6 @@ export function useGalleryData(
         const searchable = [
           searchableName(fileItem.name, fileItem.isDir, q),
           dbItem && searchableName(dbItem.name, dbItem.itemType === 'folder', q),
-          dbItem?.note,
           ...(dbItem?.tags.map(tag => tag.name) ?? []),
         ];
         return searchable.some(value => value?.toLowerCase().includes(q));

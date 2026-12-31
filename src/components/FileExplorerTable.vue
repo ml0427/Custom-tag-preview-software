@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { useMarqueeSelection } from '../composables/useMarqueeSelection'
+import { useTagVisibility } from '../composables/useTagVisibility'
+const showTags = useTagVisibility()
 import { ref, computed, reactive, nextTick, onBeforeUnmount, onMounted, onUnmounted, watch } from 'vue';
 import { type Item, type FileItem } from '../api';
 import { formatSize } from '../utils/format';
@@ -39,6 +42,7 @@ const emit = defineEmits<{
   (e: 'action', action: string, item: FileItem): void;
   (e: 'openTab', path: string): void;
   (e: 'dropApplied'): void;
+  (e: 'boxSelect', paths: string[]): void;
   (e: 'click', item: FileItem, event: MouseEvent): void;
   (e: 'dblclick', item: FileItem): void;
   (e: 'randomOpen'): void;
@@ -109,6 +113,7 @@ onUnmounted(() => {
 });
 
 watch(() => props.selectedItemPath, () => {
+  if (box.value) return;
   const idx = currentIndex.value;
   if (idx < 0) return;
   nextTick(() => scrollToIndex(idx));
@@ -356,7 +361,7 @@ const highlightText = (text: string | null | undefined): string => {
 
 const tableWidth = computed(() => {
   const widths: Record<string, number> = { thumb: 37, name: 180, date: 144, type: 86, size: 88, tags: 130 }
-  return [...props.view.columns, 'name'].reduce((sum, key) => sum + (props.view.widths[key] || widths[key] || 0), 64)
+  return [...props.view.columns.filter(k=>showTags.value||k!=='tags'), 'name'].reduce((sum, key) => sum + (props.view.widths[key] || widths[key] || 0), 64)
 })
 const sortIcon = (col: string) => {
   if (props.frequentMode || props.sortBy !== col) return '';
@@ -369,7 +374,7 @@ const {
   colPickerRef,
   toggleCol,
   colCount,
-} = useFileExplorerColumns(() => props.view);
+} = useFileExplorerColumns(() => props.view,()=>showTags.value);
 // The template string ref resolves this setup binding at runtime.
 void colPickerRef;
 const { drag, hover, leave, drop, menu, over, hint } = useFileTargets(
@@ -378,23 +383,31 @@ const { drag, hover, leave, drop, menu, over, hint } = useFileTargets(
 );
 const rename = (item: FileItem) => startRenameForItem(item);
 defineExpose({ restoreScrollPosition, captureScrollPosition, rename });
+const { box, startMarquee, suppressMarqueeClick } = useMarqueeSelection(
+  props, paths => emit('boxSelect', paths), outer => {
+    const table = outer.querySelector('table')!;
+    return { top: table.tHead?.offsetHeight ?? 0, left: 0, width: table.offsetWidth,
+      columns: 1, height: ROW_HEIGHT, inset: 0 };
+  },
+);
 </script>
 
 <template>
-  <div class="vscroll-outer" ref="outerRef" tabindex="0">
-    <table class="comic-table archive-table" :style="{ minWidth: tableWidth + 'px' }">
+  <div class="vscroll-outer" ref="outerRef" tabindex="0"
+    @pointerdown="startMarquee" @click.capture="suppressMarqueeClick" @dblclick.capture="suppressMarqueeClick">
+    <table class="comic-table archive-table" :class="{ 'manual-columns': view.widths.name }" :style="{ minWidth: tableWidth + 'px' }">
       <thead class="sticky-header">
         <tr>
-          <th v-if="visibleCols.has('thumb')" :style="width('thumb')" class="col-thumb"><i class="column-handle" @click.stop @pointerdown.stop.prevent="resize($event, 'thumb')"></i></th>
-          <th :style="width('name')" class="col-name sortable" @click="emit('sort', 'name')">
+          <th v-if="visibleCols.has('thumb')" data-column="thumb" :style="width('thumb')" class="col-thumb"><i class="column-handle" @click.stop @pointerdown.stop.prevent="resize($event, 'thumb')"></i></th>
+          <th data-column="name" :style="width('name')" class="col-name sortable" @click="emit('sort', 'name')">
             檔名 <span class="sort-icon">{{ sortIcon('name') }}</span>
           <i class="column-handle" @click.stop @pointerdown.stop.prevent="resize($event, 'name')"></i></th>
-          <th v-if="visibleCols.has('type')" :style="width('type')" class="col-type">類型<i class="column-handle" @click.stop @pointerdown.stop.prevent="resize($event, 'type')"></i></th>
-          <th v-if="visibleCols.has('tags')" :style="width('tags')" class="col-tags">標籤<i class="column-handle" @click.stop @pointerdown.stop.prevent="resize($event, 'tags')"></i></th>
-          <th v-if="visibleCols.has('size')" :style="width('size')" class="col-size sortable" @click="emit('sort', 'size')">
+          <th v-if="visibleCols.has('type')" data-column="type" :style="width('type')" class="col-type">類型<i class="column-handle" @click.stop @pointerdown.stop.prevent="resize($event, 'type')"></i></th>
+          <th v-if="visibleCols.has('tags')" data-column="tags" :style="width('tags')" class="col-tags">標籤<i class="column-handle" @click.stop @pointerdown.stop.prevent="resize($event, 'tags')"></i></th>
+          <th v-if="visibleCols.has('size')" data-column="size" :style="width('size')" class="col-size sortable" @click="emit('sort', 'size')">
             大小 <span class="sort-icon">{{ sortIcon('size') }}</span>
           <i class="column-handle" @click.stop @pointerdown.stop.prevent="resize($event, 'size')"></i></th>
-          <th v-if="visibleCols.has('date')" :style="width('date')" class="col-date sortable" @click="emit('sort', 'date')">
+          <th v-if="visibleCols.has('date')" data-column="date" :style="width('date')" class="col-date sortable" @click="emit('sort', 'date')">
             日期 <span class="sort-icon">{{ sortIcon('date') }}</span>
           <i class="column-handle" @click.stop @pointerdown.stop.prevent="resize($event, 'date')"></i></th>
           <th class="col-settings" ref="colPickerRef">
@@ -402,7 +415,7 @@ defineExpose({ restoreScrollPosition, captureScrollPosition, rename });
             <div v-if="colPickerOpen" class="col-picker-popup" @click.stop>
               <label><input type="checkbox" :checked="visibleCols.has('thumb')" @change="toggleCol('thumb')"> 縮圖</label>
               <label><input type="checkbox" :checked="visibleCols.has('type')" @change="toggleCol('type')"> 類型</label>
-              <label><input type="checkbox" :checked="visibleCols.has('tags')" @change="toggleCol('tags')"> 標籤</label>
+              <label v-if="showTags"><input type="checkbox" :checked="visibleCols.has('tags')" @change="toggleCol('tags')"> 標籤</label>
               <label><input type="checkbox" :checked="visibleCols.has('size')" @change="toggleCol('size')"> 大小</label>
               <label><input type="checkbox" :checked="visibleCols.has('date')" @change="toggleCol('date')"> 日期</label>
             </div>
@@ -497,6 +510,7 @@ defineExpose({ restoreScrollPosition, captureScrollPosition, rename });
         </tr>
       </tbody>
     </table>
+    <div v-if="box" class="selection-rectangle" :style="box" aria-hidden="true"></div>
   </div>
 
   <Teleport to="body">
@@ -513,9 +527,9 @@ defineExpose({ restoreScrollPosition, captureScrollPosition, rename });
       <button v-if="contextMenu.item && canRead(contextMenu.item)" class="ctx-item" @click="emit('read', contextMenu.item!); hideContextMenu()">開啟閱讀模式</button>
       <button class="ctx-item" @click="emit('showDetails', contextMenu.item!); hideContextMenu()">預覽窗格</button>
       <div class="ctx-divider"></div>
-      <button class="ctx-item" @click="emit('detail', contextMenu.item!); hideContextMenu()">{{ contextMenu.item?.isDir ? '編輯標籤與備註…' : '編輯標籤…' }}</button>
+      <button class="ctx-item" @click="emit('detail', contextMenu.item!); hideContextMenu()">{{ contextMenu.item?.isDir ? '編輯標籤…' : '編輯標籤…' }}</button>
       <template v-if="contextMenu.item?.isDir">
-        <button class="ctx-item" @click="emit('folderRules', contextMenu.item!.path); hideContextMenu()">設定資料夾規則…</button>
+        <button class="ctx-item" @click="emit('folderRules', contextMenu.item!.path); hideContextMenu()">資料夾標籤套用規則設定…</button>
         <button class="ctx-item" @click="emit('rebuild', contextMenu.item!.path); hideContextMenu()">重建此目錄的標籤索引…</button>
       </template>
       <button class="ctx-item" @click="applyRulesForItem(contextMenu.item!)">套用標籤規則</button>
@@ -561,6 +575,8 @@ defineExpose({ restoreScrollPosition, captureScrollPosition, rename });
 }
 
 .comic-table th {
+  box-sizing: border-box;
+  white-space: nowrap;
   position: sticky;
   top: 0;
   background: var(--surface-canvas);
@@ -574,7 +590,6 @@ defineExpose({ restoreScrollPosition, captureScrollPosition, rename });
   letter-spacing: normal;
   z-index: 50;
   border-bottom: 1px solid var(--border-strong);
-  user-select: none;
 }
 
 .sticky-header {
@@ -583,7 +598,7 @@ defineExpose({ restoreScrollPosition, captureScrollPosition, rename });
   z-index: 50;
   background: var(--surface-canvas);
 }
-.comic-table th.sortable { cursor: pointer; user-select: none; }
+.comic-table th.sortable { cursor: pointer; }
 .comic-table th.sortable:hover { color: var(--text-primary); background: var(--bg-overlay-soft); }
 
 .sort-icon { opacity: 0.8; }
@@ -609,8 +624,12 @@ defineExpose({ restoreScrollPosition, captureScrollPosition, rename });
 
 /* Column widths */
 .col-type { width: 86px; color: var(--content-secondary); text-overflow: ellipsis; overflow: hidden; }
-.column-handle { position: absolute; inset: 4px -1px 4px auto; width: 7px; cursor: col-resize; border-right: 1px solid var(--line-default); touch-action: none; }
-.column-handle:hover { background: var(--accent-bg-subtle); }
+/* Only the trailing cell absorbs unused space after a manual resize. */
+.manual-columns th.col-settings { width: auto; text-align: right; }
+.column-handle { position: absolute; inset: 0 0 0 auto; width: 12px; cursor: col-resize; touch-action: none; }
+.column-handle::after { content: ''; position: absolute; inset: 8px 0 8px auto; width: 2px; border-radius: 2px; background: var(--content-muted); }
+.column-handle:is(:hover, :active) { background: var(--accent-bg-subtle); }
+.column-handle:is(:hover, :active)::after { width: 3px; background: var(--accent); }
 .col-thumb    { width: 37px; min-width: 32px; padding: 3px; }
 .col-name     { width: auto; }
 .col-tags     { width: 22%; }
@@ -706,6 +725,8 @@ defineExpose({ restoreScrollPosition, captureScrollPosition, rename });
   overflow: hidden;
 }
 .file-title {
+  width: fit-content;
+  max-width: 100%;
   font-family: var(--font-jp);
   font-weight: 400;
   color: var(--text-primary);

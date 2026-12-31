@@ -45,6 +45,18 @@ export function useGallerySelection(
   const keepVisible = () => retainSelection(visibleSelection.value);
   const removeSelectedPath = (path: string) => retainSelection(selectedPaths.value.filter(p => p !== path));
 
+  // Only a complete directory listing can distinguish a departed file from
+  // one that is still present but excluded by a view filter.
+  const reconcileDirectory = (files: FileItem[]) => {
+    if (!hiddenCount.value) return;
+    const entries = new Map(files.map(file => [pathKey(file.path), file.path]));
+    const previous = selectedPaths.value;
+    const remaining = previous.flatMap(path => entries.get(pathKey(path)) ?? []);
+    if (remaining.length !== previous.length || remaining.some((path, i) => path !== previous[i])) {
+      retainSelection(remaining);
+    }
+  };
+
   const handleFileItemClick = (item: FileItem, event?: MouseEvent) => {
     if (event?.ctrlKey || event?.metaKey) {
       if (selectedPaths.value.includes(item.path)) {
@@ -80,6 +92,7 @@ export function useGallerySelection(
     hiddenCount,
     visibleSelection,
     keepVisible,
+    reconcileDirectory,
     retainSelection,
     clearSelection,
     removeSelectedPath,

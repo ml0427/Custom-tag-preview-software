@@ -280,9 +280,15 @@ mod tests {
         let target = dir.join(".ctp/metadata.json");
         let mut data = crate::storage::Metadata::default();
         crate::storage::atomic_json(&target, &data)?;
-        data.folder.note = "更新".into();
+        data.folder.category = Some("更新".into());
         crate::storage::atomic_json(&target, &data)?;
-        assert_eq!(crate::storage::read_metadata(&dir)?.folder.note, "更新");
+        assert_eq!(
+            crate::storage::read_metadata(&dir)?
+                .folder
+                .category
+                .as_deref(),
+            Some("更新")
+        );
         Ok(())
     }
 

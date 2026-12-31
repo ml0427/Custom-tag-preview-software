@@ -106,7 +106,7 @@ onBeforeUnmount(detach)
 .theme-menu { position: relative; flex: 1; display: flex; }
 button { display: flex; align-items: center; border: 0; background: transparent; color: inherit; border-radius: 5px; }
 button:hover { background: var(--surface-hover); }
-.open-theme { justify-content: center; width: 100%; padding: 8px 4px; gap: 9px; font-size: clamp(12px, .9rem, 18px); }
+.open-theme { justify-content: center; width: 100%; padding: 8px 4px; gap: 9px; font-size: var(--sidebar-action-font-size); }
 .open-theme[aria-expanded="true"] { color: var(--accent); background: var(--accent-bg-subtle); }
 .palette { position: absolute; bottom: calc(100% + 10px); left: 0; z-index: 550; border: 1px solid var(--line-default); border-radius: 9px; background: var(--bg-panel); color: var(--content-primary); box-shadow: var(--shadow-popover); width: min(276px, 100vw - 18px); max-height: calc(100dvh - 68px); padding: 6px; overflow: auto; scrollbar-width: thin; }
 h2, .font-head { font-size: clamp(13px, .82rem, 16px); font-weight: 600; color: var(--content-secondary); }

@@ -69,7 +69,7 @@ async function submit() {
           <p class="warning">取代會覆寫同名檔案及其整理資料，可能無法復原。</p>
           <label><input v-model="applyAll" type="checkbox"> 套用至其餘所有衝突</label>
           <footer>
-            <button @click="control('cancel')">取消傳輸</button>
+            <button @click="control('cancel')">取消</button>
             <button class="warning" @click="control('replace', applyAll)">取代</button>
             <button @click="control('skip', applyAll)">略過</button>
             <button class="primary" @click="control('keepBoth', applyAll)">兩者都保留</button>
@@ -88,7 +88,7 @@ async function submit() {
             <button @click="job.background = true">背景執行</button>
             <button v-if="p?.stage === 'paused'" @click="control('resume')">繼續</button>
             <button v-else :disabled="!p" @click="control('pause')">暫停</button>
-            <button :disabled="!p" @click="control('cancel')">取消傳輸</button>
+            <button :disabled="!p" @click="control('cancel')">取消</button>
           </footer>
         </template>
       </section>

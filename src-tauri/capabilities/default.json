@@ -23,7 +23,6 @@
     "core:window:allow-available-monitors",
     "core:window:allow-set-focus",
     "core:window:allow-show",
-    "core:window:allow-unminimize",
-    "core:window:allow-destroy"
+    "core:window:allow-unminimize"
   ]
 }

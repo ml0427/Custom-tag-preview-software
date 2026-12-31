@@ -71,7 +71,6 @@ pub(super) fn query(
             };
             if !q.is_empty()
                 && !searchable.contains(&q)
-                && !row.entry.note.to_lowercase().contains(&q)
                 && !row.entry.tags.iter().any(|n| n.to_lowercase().contains(&q))
             {
                 return None;
@@ -184,10 +183,10 @@ fn render_directory(
             originals = matches.resolve(lib, &files, &m);
             let plain: Vec<_> = files
                 .iter()
-                .filter(|f| !f.is_dir && !f.settling && !originals.contains_key(&f.name))
+                .filter(|f| !f.settling && !originals.contains_key(&f.name))
                 .cloned()
                 .collect();
-            if lib.policy.managed(dir) && lib.sync.view(dir).is_none() {
+            if lib.sync.view(dir).is_none() && !lib.scanning {
                 if let Err(e) =
                     super::folder_rule_presets::apply_discovered(lib, dir, &plain, &mut m)
                 {
@@ -320,6 +319,11 @@ pub(super) fn rename(lib: &mut Library, id: i64, name: &str) -> Result<Item> {
     let after = file_name(&new)?;
     ensure!(!m.files.contains_key(&after), "已有同名紀錄，請先確認異動");
     let mut changed = false;
+    let (extra, hits) = if folder {
+        Default::default()
+    } else {
+        super::destination_tags(lib, &new)?
+    };
     if !folder {
         super::transfer::check_file_removal(lib, &old, &m)?;
         super::transfer::check_file_removal(lib, &new, &m)?;
@@ -327,10 +331,20 @@ pub(super) fn rename(lib: &mut Library, id: i64, name: &str) -> Result<Item> {
             m.files.insert(after.clone(), e);
             changed = true;
         }
-        if m.evaluated.remove(&before)
-            || (managed && super::folder_rule_presets::effective(lib, dir)?.is_some())
+        if !extra.is_empty() {
+            m.files.entry(after.clone()).or_default().tags.extend(extra);
+            changed = true;
+        }
+        if m.evaluated.remove(&before) || super::folder_rule_presets::effective(lib, dir)?.is_some()
         {
             m.evaluated.insert(after.clone());
+            changed = true;
+        }
+    } else if let Some(preset) = m.preset.as_mut() {
+        // Preserve an existing child's independent binding (including "none").
+        // A new folder using its old name should inherit just like any new child.
+        if preset.known_children.remove(&before) {
+            preset.known_children.insert(after.clone());
             changed = true;
         }
     }
@@ -348,7 +362,16 @@ pub(super) fn rename(lib: &mut Library, id: i64, name: &str) -> Result<Item> {
     super::undo::rename_no_replace(&old, &new)?;
     if changed {
         if let Err(e) = lib.commit(dir, m) {
-            if !lib.read(dir)?.files.contains_key(&file_name(&new)?) {
+            let saved = lib.read(dir)?;
+            let recorded = if folder {
+                saved
+                    .preset
+                    .as_ref()
+                    .is_some_and(|p| p.known_children.contains(&after))
+            } else {
+                saved.files.contains_key(&after) || saved.evaluated.contains(&after)
+            };
+            if !recorded {
                 super::undo::rename_no_replace(&new, &old)
                     .context("改名後儲存失敗，檔名無法還原")?;
             } else {
@@ -362,6 +385,7 @@ pub(super) fn rename(lib: &mut Library, id: i64, name: &str) -> Result<Item> {
         let _ = crate::thumbnail_cache::put_copy(&new, cover.as_deref(), thumbnail.as_deref());
     }
     if folder {
+        lib.policy.relocate(&old, &new)?;
         let from = key(&old);
         if lib.scanning {
             lib.touched.insert(from.clone());
@@ -389,6 +413,15 @@ pub(super) fn rename(lib: &mut Library, id: i64, name: &str) -> Result<Item> {
         lib.dirty = true;
     }
     external::relocate_history(lib, &old, &new)?;
+    if folder {
+        let (labels, groups) = super::destination_tags(lib, &new)?;
+        if !labels.is_empty() {
+            lib.edit(&new, |e| e.tags.extend(labels))?;
+            super::assign_groups(lib, groups)?;
+        }
+    } else {
+        super::assign_groups(lib, hits)?;
+    }
     lib.item(&new)
 }
 #[tauri::command]
@@ -473,11 +506,11 @@ mod regression_tests {
         fs::rename(&old, &new)?;
         let tag = super::super::tags::create(&mut lib, "new")?;
         super::super::tags::batch(&mut lib, vec![stale_id], tag.id, true)?;
-        lib.edit(&old, |e| e.note = "edited".into())?;
+        lib.edit(&old, |e| e.category = Some("edited".into()))?;
         let item = lib.item(&old)?;
         assert_eq!(item.name, "old.zip");
         assert_eq!(item.tags.len(), 2);
-        assert_eq!(item.note.as_deref(), Some("edited"));
+        assert_eq!(item.category.as_deref(), Some("edited"));
         let page = directory(&mut lib, &books, filesystem::list(&books)?)?;
         assert_eq!(page.content[0].tags[0].name, "keep");
         let data = lib.read(&books)?;

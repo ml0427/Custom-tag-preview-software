@@ -1,17 +1,29 @@
 <script setup lang="ts">
-import { ref, nextTick } from 'vue'
+import { useTagVisibility } from '../composables/useTagVisibility'
+const showTags = useTagVisibility()
+import { canReadPath } from '../folderPolicy'
+import { ref, watch, nextTick } from 'vue'
 import AppIcon from './AppIcon.vue'
 import GalleryOptions from './GalleryOptions.vue'
 import type { Location } from '../utils/explorer'
 const props = defineProps<{ state: Location; home: boolean; frequentMode: boolean; canBatch: boolean }>()
 const emit = defineEmits<{ (e:'command',action:string):void; (e:'update:frequentMode',mode:boolean):void }>()
+const readable=ref(false)
+watch(()=>props.state.selected.length===1?props.state.selected[0]:null,async(path,_,cleanup)=>{
+  readable.value=false
+  if(!path)return
+  let live=true
+  cleanup(()=>{live=false})
+  const result=await canReadPath(path)
+  if(live)readable.value=result
+},{immediate:true})
 const actions = [
   ['newFolder','新增','new'],['cut','剪下','cut'],['copy','複製','copy'],['paste','貼上','paste'],
   ['rename','重新命名','rename'],['trash','刪除','trash'],
 ] as const
 const more = [
-  ['choose','開啟資料夾…'],['copyPath','複製路徑'],['properties','內容'],['all','全部選取'],['editTags','編輯標籤與備註'],
-  ['read','閱讀模式'],['random','隨機開啟'],['undo','復原'],['redo','重做'],['children','套用檢視至子目錄'],['rebuild','重建標籤索引…']
+  ['choose','開啟資料夾…'],['copyPath','複製路徑'],['properties','內容'],['all','全部選取'],
+  ['random','隨機開啟'],['undo','復原'],['redo','重做'],['children','套用檢視至子目錄'],['rebuild','重建標籤索引…']
 ]
 const disabled = (id:string) => {
   if (['choose','undo','redo','rebuild'].includes(id)) return false
@@ -40,7 +52,7 @@ const sorts = { name: '名稱', date: '修改日期', size: '大小' } as const
       :class="{secondary:['rename','trash'].includes(id)}" @click="run(id)">
       <AppIcon :name="icon" :size="17"/><span v-if="id==='newFolder'">{{name}}</span>
     </button>
-    <button title="快速貼標" aria-label="快速貼標" :disabled="!canBatch" @click="run('quickTags')">
+    <button v-if="showTags && !home" title="快速貼標" aria-label="快速貼標" :disabled="!canBatch" @click="run('quickTags')">
       <AppIcon name="tag" :size="17"/><span class="caption">快速貼標</span>
     </button>
     <i/>
@@ -72,9 +84,11 @@ const sorts = { name: '名稱', date: '修改日期', size: '大小' } as const
         <button v-for="[id,name] in more" :key="id" :disabled="disabled(id)" @click="run(id)">{{name}}</button>
       </div>
     </div>
+    <button v-if="readable && !home" class="reader" title="使用漫畫閱讀器開啟" aria-label="使用漫畫閱讀器開啟" @click="run('read')"><AppIcon name="book" :size="20"/></button>
   </div>
 </template>
 <style scoped>
+.reader { margin-left:auto; }
 .gallery-command-bar,button { display:flex; align-items:center; }
 .gallery-command-bar { border-block:1px solid var(--line-default); gap:5px; padding:5px 12px; font-size: clamp(12px, .8125rem, 16px); }
 button { font:inherit; gap:6px; padding:0 9px; height:32px; color:inherit; background:transparent; border-radius:5px; white-space:nowrap; }

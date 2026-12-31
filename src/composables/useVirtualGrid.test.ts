@@ -27,6 +27,18 @@ describe('useVirtualGrid helpers', () => {
     expect(getGridMetrics(960,'tiles',200,'cover')).toMatchObject({icon:48,pitch:72});
   });
 
+  it('reserves a permanent tag row only where the standard card needs it', () => {
+    for (const layout of ['medium', 'large', 'extraLarge'] as const) {
+      const normal = getGridMetrics(1024, layout, 140, 'standard');
+      const tagged = getGridMetrics(1024, layout, 140, 'standard', true);
+      expect(tagged).toEqual({ ...normal, pitch: normal.pitch + 26 });
+    }
+    for (const density of ['organize', 'cover'] as const) {
+      expect(getGridMetrics(990, 'large', 120, density, true)).toEqual(getGridMetrics(990, 'large', 120, density));
+    }
+    expect(getGridMetrics(960, 'list', 120, 'standard', true).pitch).toBe(24);
+  });
+
   it('renders a bounded overscanned window for a 10,000 item collection', () => {
     const range = getVirtualGridRange(10_000, 8, 320, 120_000, 900, 2);
 

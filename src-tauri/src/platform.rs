@@ -92,7 +92,7 @@ pub async fn new_window(app: AppHandle, payload: Value) -> Result<(), String> {
     spawn_window(&app, payload)
 }
 
-fn explorer(label: &str) -> bool {
+pub(crate) fn explorer(label: &str) -> bool {
     label == "main" || label.starts_with("explorer-")
 }
 
@@ -376,7 +376,7 @@ fn monitor(app: AppHandle, rx: mpsc::Receiver<Message>) {
         }
     }
 }
-fn linked(p: &Path) -> bool {
+pub(crate) fn linked(p: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -502,7 +502,7 @@ fn scan(
                 item.stamp(&attr);
                 item
             };
-            if name.to_lowercase().contains(&term) || entry.note.to_lowercase().contains(&term) {
+            if name.to_lowercase().contains(&term) {
                 batch.push(Found {
                     path,
                     folder,
@@ -618,7 +618,7 @@ mod tests {
         assert!(changed.contains(d.path()));
     }
     #[test]
-    fn search_reads_names_notes_not_tags_and_never_writes() {
+    fn search_reads_names_only_and_never_writes() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let d = root.join("作品");
@@ -629,7 +629,6 @@ mod tests {
         m.files.insert(
             "other.zip".into(),
             Entry {
-                note: "needle".into(),
                 tags: vec!["tagonly".into()],
                 ..Default::default()
             },
@@ -655,7 +654,7 @@ mod tests {
             .unwrap();
             n
         };
-        assert_eq!(count("needle", true), 2);
+        assert_eq!(count("needle", true), 1);
         assert_eq!(count("needle", false), 1);
         assert_eq!(count("tagonly", true), 0);
         assert_eq!(count("metadata", true), 0);

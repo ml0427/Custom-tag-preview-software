@@ -36,7 +36,6 @@ defineProps<{ tag: Tag; selected: boolean; count?: number; group?: TagGroup; pin
   border-radius: var(--radius-sm);
   font: inherit;
   cursor: default;
-  user-select: none;
 }
 .tag-line:hover { background: var(--surface-hover); }
 .tag-line[aria-pressed="true"] { background: var(--accent-bg-subtle); border-color: var(--accent-border); }

@@ -150,7 +150,6 @@ onBeforeUnmount(leave)
   border-radius: var(--radius-sm);
   cursor: pointer;
   transition: background var(--transition-fast);
-  user-select: none;
   position: relative;
 }
 

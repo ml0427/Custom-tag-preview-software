@@ -6,7 +6,7 @@ defineProps<{
   size?: string;
   date?: string;
   tags: Tag[];
-  note?: string | null;
+
 }>();
 
 const emit = defineEmits<{
@@ -37,10 +37,6 @@ const emit = defineEmits<{
       </div>
     </div>
 
-    <div class="section" v-if="note">
-      <div class="section-label">備注</div>
-      <div class="notes-box">{{ note }}</div>
-    </div>
   </div>
 </template>
 

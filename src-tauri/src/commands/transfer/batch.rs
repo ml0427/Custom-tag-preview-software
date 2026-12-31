@@ -479,9 +479,7 @@ fn prepare(lib: &Library, paths: &[PathBuf], dest: &Path) -> Result<Option<Work>
     let mut outputs = BTreeSet::new();
     work.include(dest)?;
     let target = &key(dest);
-    let managed = lib.policy.managed(dest);
-    let evaluated =
-        managed && crate::commands::folder_rule_presets::effective(lib, dest)?.is_some();
+    let evaluated = crate::commands::folder_rule_presets::effective(lib, dest)?.is_some();
     if !evaluated && work.log.moves.is_empty() {
         let sources: BTreeSet<_> = paths.iter().filter_map(|p| p.parent()).collect();
         if sources

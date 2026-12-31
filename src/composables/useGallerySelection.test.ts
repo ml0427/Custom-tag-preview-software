@@ -21,7 +21,6 @@ const item = (path: string): Item => ({
   fileModifiedAt: null,
   coverCachePath: null,
   fingerprint: null,
-  note: null,
   category: 'default',
   existsOnDisk: true,
   missingSince: null,
@@ -34,6 +33,30 @@ const item = (path: string): Item => ({
 const mouse = (options: Partial<MouseEvent>) => options as MouseEvent;
 
 describe('useGallerySelection', () => {
+  it('drops a moved selection after refreshing the source, including an empty directory', () => {
+    const shown = ref([file(1), file(2)]);
+    const selection = useGallerySelection(computed(() => shown.value), computed(() => new Map()));
+    selection.retainSelection(shown.value.map(entry => entry.path));
+    shown.value = [file(1)];
+    selection.reconcileDirectory(shown.value);
+    expect(selection.selectedPaths.value).toEqual([file(1).path]);
+    expect(selection.selectedFileItemPath.value).toBe(file(1).path);
+    expect(selection.hiddenCount.value).toBe(0);
+    shown.value = [];
+    selection.reconcileDirectory([]);
+    expect(selection.selectedPaths.value).toEqual([]);
+    expect(selection.selectedFileItemPath.value).toBeNull();
+    expect(selection.hiddenCount.value).toBe(0);
+  });
+
+  it('keeps filtered files, including a copy source, while discarding only missing paths', () => {
+    const selection = useGallerySelection(computed(() => [file(1)]), computed(() => new Map()));
+    selection.retainSelection([file(1).path, file(2).path, file(3).path]);
+    selection.reconcileDirectory([file(1), file(2)]);
+    expect(selection.selectedPaths.value).toEqual([file(1).path, file(2).path]);
+    expect(selection.hiddenCount.value).toBe(1);
+  });
+
   it('keeps the focus within the checked set and clears the final Ctrl click', () => {
     const files = [file(1), file(2), file(3)];
     const selection = useGallerySelection(computed(() => files), computed(() => new Map()));

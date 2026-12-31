@@ -33,7 +33,7 @@ fn portable_metadata_and_tag_scope_survive_restart() -> Result<()> {
     let id = label(&mut l, &p, "冒險")?;
     label(&mut l, &d, "收藏")?;
     l.edit(&p, |e| {
-        e.note = "進度".into();
+        e.category = Some("進度".into());
         e.cover = Some("a.jpg".into());
     })?;
     assert_eq!(filesystem::list(&d)?.len(), 2);
@@ -61,7 +61,7 @@ fn portable_metadata_and_tag_scope_survive_restart() -> Result<()> {
     items::directory(&mut fresh, &moved, filesystem::list(&moved)?)?;
     let e = fresh.item(&moved.join(p.file_name().unwrap()))?;
     assert_eq!(e.tags[0].name, "冒險");
-    assert_eq!(e.note.as_deref(), Some("進度"));
+    assert_eq!(e.category.as_deref(), Some("進度"));
     assert_eq!(e.cover_cache_path.as_deref(), Some("a.jpg"));
     assert_eq!(fresh.item(&moved)?.tags[0].name, "收藏");
     Ok(())
@@ -80,7 +80,7 @@ fn batch_preflight_and_corruption_never_truncate_saved_data() -> Result<()> {
     let md = d.join(".ctp/metadata.json");
     assert!(!md.with_extension("json.bak").exists());
     fs::write(&md, b"bad")?;
-    assert!(l.edit(&p, |e| e.note = "fail".into()).is_err());
+    assert!(l.edit(&p, |e| e.category = Some("fail".into())).is_err());
     let page = items::directory(&mut l, &d, filesystem::list(&d)?)?;
     assert!(!page.warnings.is_empty());
     assert_eq!(page.content.len(), 1);
@@ -90,7 +90,7 @@ fn batch_preflight_and_corruption_never_truncate_saved_data() -> Result<()> {
     Ok(())
 }
 #[test]
-fn confirmed_move_rechecks_hash_and_keeps_notes_history_and_tags() -> Result<()> {
+fn confirmed_move_rechecks_hash_and_keeps_category_history_and_tags() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let (store, d, p) = seed(tmp.path())?;
     let dest = tmp.path().join("new");
@@ -99,7 +99,7 @@ fn confirmed_move_rechecks_hash_and_keeps_notes_history_and_tags() -> Result<()>
     {
         let mut l = store.lock()?;
         label(&mut l, &p, "test")?;
-        l.edit(&p, |e| e.note = "ok".into())?;
+        l.edit(&p, |e| e.category = Some("ok".into()))?;
         l.history.insert(key(&p), 5);
     }
     external::fingerprint_dir(&store, &d)?;
@@ -121,7 +121,7 @@ fn confirmed_move_rechecks_hash_and_keeps_notes_history_and_tags() -> Result<()>
     external::confirm(&mut l, original.id, &new)?;
     let item = l.item(&new)?;
     assert_eq!(item.tags[0].name, "test");
-    assert_eq!(item.note.as_deref(), Some("ok"));
+    assert_eq!(item.category.as_deref(), Some("ok"));
     assert_eq!(item.open_count, 5);
     assert!(l.read(&d)?.files.is_empty());
     Ok(())
@@ -145,11 +145,14 @@ fn rebuild_skips_thumbnails_and_preserves_concurrent_edits() -> Result<()> {
     assert_eq!(store.lock()?.rows.len(), 1);
     let out = scan::rebuild(&store, scope.clone(), true, |_| {
         let mut l = store.lock().unwrap();
-        l.edit(&p, |e| e.note = "edited".into()).unwrap();
+        l.edit(&p, |e| e.category = Some("edited".into())).unwrap();
     })?;
     assert_eq!(out.folders, 1);
     assert!(out.errors.is_empty());
-    assert_eq!(store.lock()?.rows[&key(&p)].entry.note, "edited");
+    assert_eq!(
+        store.lock()?.rows[&key(&p)].entry.category.as_deref(),
+        Some("edited")
+    );
     drop(store);
     fs::write(tmp.path().join("app/search.index"), b"bad")?;
     let recovered = Store::managed_fixture(tmp.path().join("app"))?;
@@ -308,10 +311,10 @@ fn editing_parent_during_scan_still_discovers_children() -> Result<()> {
     atomic_json(&ensure_ctp(&child)?.join("metadata.json"), &incoming)?;
     scan::rebuild(&store, vec![d.to_string_lossy().into_owned()], true, |_| {
         let mut l = store.lock().unwrap();
-        l.edit(&p, |e| e.note = "edit".into()).unwrap();
+        l.edit(&p, |e| e.category = Some("edit".into())).unwrap();
     })?;
     let l = store.lock()?;
-    assert_eq!(l.rows[&key(&p)].entry.note, "edit");
+    assert_eq!(l.rows[&key(&p)].entry.category.as_deref(), Some("edit"));
     assert_eq!(l.rows[&key(&child)].entry.tags, ["new"]);
     Ok(())
 }
@@ -323,7 +326,10 @@ fn unrelated_metadata_never_gets_replaced() -> Result<()> {
     let target = ensure_ctp(&d)?.join("metadata.json");
     let data = br#"{"version":1,"anything":true}"#;
     fs::write(&target, data)?;
-    assert!(store.lock()?.edit(&p, |e| e.note = "fail".into()).is_err());
+    assert!(store
+        .lock()?
+        .edit(&p, |e| e.category = Some("fail".into()))
+        .is_err());
     assert_eq!(fs::read(target)?, data);
     Ok(())
 }
@@ -349,5 +355,14 @@ fn locked_metadata_is_readable_and_failed_replace_keeps_original() -> Result<()>
     drop(guard);
     l.edit(&p, |e| e.tags.clear())?;
     assert!(l.item(&p)?.tags.is_empty());
+    Ok(())
+}
+
+#[test]
+fn legacy_note_is_discarded_without_losing_labels() -> Result<()> {
+    let record: crate::storage::Entry =
+        serde_json::from_str(r#"{"note":"legacy","tags":["keep"]}"#)?;
+    assert_eq!(record.tags, vec!["keep"]);
+    assert!(serde_json::to_value(record)?.get("note").is_none());
     Ok(())
 }

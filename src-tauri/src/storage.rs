@@ -15,19 +15,26 @@ use std::{
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Entry {
     pub tags: Vec<String>,
-    pub note: String,
+    // Accept v1 documents without exposing or serializing their retired field.
+    #[serde(
+        default,
+        rename = "note",
+        skip_serializing,
+        deserialize_with = "discard_legacy_text"
+    )]
+    pub retired: (),
     pub cover: Option<String>,
     pub size: Option<i64>,
     pub mtime: Option<i64>,
     pub fingerprint: Option<String>,
     pub category: Option<String>,
 }
+fn discard_legacy_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(d).map(|_| ())
+}
 impl Entry {
     pub fn meaningful(&self) -> bool {
-        !self.tags.is_empty()
-            || !self.note.is_empty()
-            || self.cover.is_some()
-            || self.category.is_some()
+        !self.tags.is_empty() || self.cover.is_some() || self.category.is_some()
     }
     pub fn stamp(&mut self, meta: &fs::Metadata) {
         self.size = Some(meta.len() as i64);
@@ -654,7 +661,6 @@ impl Library {
             file_modified_at: e.mtime,
             cover_cache_path: e.cover.clone(),
             fingerprint: e.fingerprint.clone(),
-            note: Some(e.note.clone()),
             category: e.category.clone(),
             exists_on_disk: exists,
             missing_since: None,

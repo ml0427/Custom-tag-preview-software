@@ -4,7 +4,7 @@ use crate::{
     storage::{Library, Store},
 };
 use anyhow::{ensure, Result};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tauri::State;
 
 pub(super) fn active_type<'a>(lib: &'a Library, preset: &FolderRulePreset) -> Option<&'a ItemType> {
@@ -15,39 +15,94 @@ pub(super) fn active_type<'a>(lib: &'a Library, preset: &FolderRulePreset) -> Op
 }
 
 pub(super) fn require_full(lib: &Library, dir: &Path) -> Result<()> {
-    ensure!(
-        lib.policy.managed(dir),
-        "「{}」尚未啟用完整管理，請先將此位置設為完整管理再套用規則。",
-        dir.display()
-    );
-    Ok(())
+    lib.policy.require_write(dir)
 }
 
-fn inherited(lib: &Library, dir: &Path) -> Result<Option<(PathBuf, FolderRulePreset)>> {
-    if !lib.policy.managed(dir) {
-        return Ok(None);
+pub(super) fn effective(lib: &Library, dir: &Path) -> Result<Option<FolderRulePreset>> {
+    let data = lib.read(dir)?;
+    Ok(binding(dir, &data)?.filter(|b| b.preset_type_id > 0))
+}
+
+// A local binding (including an empty selection) is authoritative. Unseen children
+// copy the nearest snapshot. Older portable records only cascade when recursive.
+pub(super) fn binding(
+    dir: &Path,
+    data: &crate::storage::Metadata,
+) -> Result<Option<FolderRulePreset>> {
+    if let Some(p) = &data.preset {
+        return Ok(Some(p.clone()));
     }
-    for parent in dir.ancestors().skip(1) {
-        // Explicitly enabling a descendant does not bridge an unmanaged ancestor.
-        if !lib.policy.managed(parent) {
-            break;
+    // Walk only until the first saved decision. A known, unbound child
+    // is a boundary even when a grandparent has an active rule.
+    let mut child = dir;
+    while let Some(parent) = child.parent() {
+        if crate::platform::linked(child) {
+            return Ok(None);
         }
-        if let Some(preset) = crate::storage::read_metadata(parent)?.preset {
-            return Ok((preset.apply_to_subfolders && preset.preset_type_id > 0)
-                .then(|| (parent.to_owned(), preset)));
+        if let Some(mut p) = crate::storage::read_metadata(parent)?.preset {
+            if p.preset_type_id > 0
+                && (p.independent || p.apply_to_subfolders)
+                && !p
+                    .known_children
+                    .contains(&crate::storage::file_name(child)?)
+            {
+                p.known_children.clear();
+                return Ok(Some(p));
+            }
+            return Ok(None);
         }
+        child = parent;
     }
     Ok(None)
 }
 
-pub(super) fn effective(lib: &Library, dir: &Path) -> Result<Option<FolderRulePreset>> {
-    if !lib.policy.managed(dir) {
-        return Ok(None);
+pub(super) struct Compiled {
+    pub sets: Vec<(Vec<String>, Vec<super::rules::Matcher>)>,
+    pub files: bool,
+    pub folders: bool,
+}
+impl Compiled {
+    pub fn new(lib: &Library, p: &FolderRulePreset) -> Result<Self> {
+        let mut sets = vec![];
+        for b in std::iter::once(p).chain(&p.additional) {
+            if b.preset_type_id == 0 {
+                continue;
+            }
+            if let Some(t) = active_type(lib, b) {
+                sets.push((t.extensions.clone(), super::rules::compile(&t.tag_rules)?));
+            }
+        }
+        Ok(Self {
+            sets,
+            files: !p.independent || p.apply_to_files,
+            folders: p.folders,
+        })
     }
-    if let Some(preset) = lib.read(dir)?.preset {
-        Ok((preset.preset_type_id > 0).then_some(preset))
-    } else {
-        Ok(inherited(lib, dir)?.map(|(_, p)| p))
+    pub fn matches(&self, name: &str, folder: bool) -> bool {
+        if folder {
+            self.folders
+        } else {
+            self.files && self.sets.iter().any(|(ext, _)| enabled_for(name, ext))
+        }
+    }
+    pub fn labels(
+        &self,
+        name: &str,
+        folder: bool,
+        hits: &mut super::tag_groups::GroupHits,
+    ) -> Vec<String> {
+        if !self.matches(name, folder) {
+            return vec![];
+        }
+        let mut tags = vec![];
+        for (ext, rules) in &self.sets {
+            if folder || enabled_for(name, ext) {
+                tags.extend(super::rules::evaluate_grouped(rules, name, hits));
+            }
+        }
+        tags.sort();
+        tags.dedup();
+        tags
     }
 }
 
@@ -92,39 +147,53 @@ pub async fn folder_rule_settings(
 ) -> Result<Settings, String> {
     let lib = store.lock().map_err(|e| e.to_string())?;
     let dir = Path::new(&path);
-    let local = lib.read(dir).map_err(|e| e.to_string())?.preset;
-    let inherited = inherited(&lib, dir).map_err(|e| e.to_string())?;
+    let local = effective(&lib, dir).map_err(|e| e.to_string())?;
     Ok(Settings {
         local,
-        parent: inherited
-            .as_ref()
-            .map(|(p, _)| p.to_string_lossy().into_owned()),
-        inherited: inherited.map(|(_, p)| p),
+        parent: None,
+        inherited: None,
     })
 }
 
-pub(super) fn selection(
-    lib: &Library,
-    dir: &Path,
-    input: &RuleChoice,
-) -> Result<Option<FolderRulePreset>> {
-    require_full(lib, dir)?;
-    let Some(id) = input.preset_id else {
-        return Ok(inherited(lib, dir)?.map(|(_, p)| p));
+pub(super) fn selection(lib: &Library, input: &RuleChoice) -> Result<FolderRulePreset> {
+    let mut all = vec![];
+    for id in input
+        .preset_ids
+        .iter()
+        .copied()
+        .chain(input.preset_id)
+        .filter(|id| *id > 0)
+    {
+        if all
+            .iter()
+            .any(|p: &FolderRulePreset| p.preset_type_id == id)
+        {
+            continue;
+        }
+        let t = lib
+            .rules
+            .types
+            .iter()
+            .find(|t| t.id == id)
+            .ok_or_else(|| anyhow::anyhow!("找不到規則集，請重新選擇"))?;
+        all.push(FolderRulePreset {
+            preset_type_id: id,
+            preset_name: t.name.clone(),
+            preset_display_name: t.display_name.clone(),
+            preset_icon: t.icon.clone(),
+            ..Default::default()
+        });
+    }
+    let mut p = if all.is_empty() {
+        FolderRulePreset::default()
+    } else {
+        all.remove(0)
     };
-    let t = lib.rules.types.iter().find(|t| t.id == id);
-    ensure!(id == 0 || t.is_some(), "找不到指定規則集，請重新選擇");
-    Ok(Some(FolderRulePreset {
-        // The owning directory, not an absolute path or persistent ID, identifies the folder.
-        folder_item_id: 0,
-        preset_type_id: id,
-        preset_name: t.map(|v| v.name.clone()).unwrap_or_default(),
-        preset_display_name: t.map(|v| v.display_name.clone()).unwrap_or_default(),
-        preset_icon: t.map(|v| v.icon.clone()).unwrap_or_default(),
-        apply_to_subfolders: id > 0 && input.recursive,
-        apply_to_files: id > 0,
-        file_extensions: Vec::new(),
-    }))
+    p.additional = all;
+    p.apply_to_files = input.files;
+    p.folders = input.folders;
+    p.independent = true;
+    Ok(p)
 }
 
 #[tauri::command]
@@ -144,6 +213,9 @@ pub async fn apply_folder_rules(
     expected: Option<String>,
     store: State<'_, Store>,
 ) -> Result<FolderPlan, String> {
+    if (input.existing || !input.paths.is_empty()) && expected.is_none() {
+        return Err("請先預覽解析結果".into());
+    }
     store.run(|lib| rule_plan::apply(lib, &input, expected))
 }
 
@@ -162,36 +234,60 @@ pub(super) fn apply_discovered(
     files: &[crate::models::FileItem],
     data: &mut crate::storage::Metadata,
 ) -> Result<()> {
-    if !lib.policy.managed(dir) {
+    let Some(mut p) = binding(dir, data)? else {
+        return Ok(());
+    };
+    if p.preset_type_id == 0 {
         return Ok(());
     }
-    let active = match &data.preset {
-        Some(p) if p.preset_type_id == 0 => None,
-        Some(p) => Some(p.clone()),
-        None => inherited(lib, dir)?.map(|(_, p)| p),
-    };
-    let Some(preset) = active else { return Ok(()) };
-    let Some(t) = active_type(lib, &preset) else {
+    let compiled = Compiled::new(lib, &p)?;
+    if compiled.sets.is_empty() {
         anyhow::bail!(
-            "本機缺少規則集「{}」，請在資料夾規則重新指定",
-            preset.preset_display_name
+            "找不到規則集「{}」，請在「資料夾標籤套用規則設定」重新選擇",
+            p.preset_display_name
         )
-    };
-    let mut changed = false;
+    }
+    let mut changed = data.preset.is_none();
     let mut hits = super::tag_groups::GroupHits::new();
-    let rules = super::rules::compile(&t.tag_rules)?;
+    let mut child_template = p.clone();
+    child_template.known_children.clear();
     for file in files {
-        if file.is_dir
-            || !crate::storage::valid_name(&file.name)
-            || !enabled_for(&file.name, &t.extensions)
-        {
+        if !crate::storage::valid_name(&file.name) {
+            continue;
+        }
+        if file.is_dir {
+            if (!p.independent && !p.apply_to_subfolders && !p.folders)
+                || p.known_children.contains(&file.name)
+            {
+                continue;
+            }
+            let path = dir.join(&file.name);
+            if !path.is_dir() || super::rule_plan::is_link(&std::fs::symlink_metadata(&path)?) {
+                continue;
+            }
+            let mut child = lib.read(&path)?;
+            let mut dirty = false;
+            if child.preset.is_none() && (p.independent || p.apply_to_subfolders) {
+                child.preset = Some(child_template.clone());
+                dirty = true;
+            }
+            let tags = compiled.labels(&file.name, true, &mut hits);
+            if !tags.is_empty() {
+                child.folder.tags.extend(tags);
+                dirty = true;
+            }
+            if dirty {
+                lib.commit(&path, child)?
+            }
+            p.known_children.insert(file.name.clone());
+            changed = true;
             continue;
         }
         if !data.evaluated.insert(file.name.clone()) {
             continue;
         }
         changed = true;
-        let tags = super::rules::evaluate_grouped(&rules, &file.name, &mut hits);
+        let tags = compiled.labels(&file.name, false, &mut hits);
         if tags.is_empty() {
             continue;
         }
@@ -200,15 +296,24 @@ pub(super) fn apply_discovered(
             e.size = file.file_size.map(|v| v as i64);
             e.mtime = file.modified_seconds;
         }
-        for tag in tags {
-            if !e.tags.contains(&tag) {
-                e.tags.push(tag);
-            }
-        }
+        e.tags.extend(tags);
+        e.tags.sort();
+        e.tags.dedup();
     }
+    let missing = std::iter::once(&p)
+        .chain(&p.additional)
+        .filter(|b| active_type(lib, b).is_none())
+        .map(|b| b.preset_display_name.clone())
+        .collect::<Vec<_>>();
     if changed {
+        data.preset = Some(p);
         lib.commit(dir, data.clone())?;
         super::tag_groups::assign_groups(lib, hits)?;
     }
+    ensure!(
+        missing.is_empty(),
+        "找不到規則集「{}」，請在「資料夾標籤套用規則設定」重新選擇",
+        missing.join("、")
+    );
     Ok(())
 }

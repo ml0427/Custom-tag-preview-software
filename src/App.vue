@@ -19,6 +19,8 @@ import ExternalChangesDialog from './components/ExternalChangesDialog.vue'
 import RuleManager from './components/RuleManager.vue'
 import RebuildDialog from './components/RebuildDialog.vue'
 import LegacyCleanupDialog, { type LegacyCleanupStatus } from './components/LegacyCleanupDialog.vue'
+import { manualPaths } from './components/scanPlan'
+import FileMenu from './components/FileMenu.vue'
 import ScanWizardModal from './components/ScanWizardModal.vue'
 import FolderDetailModal from './components/FolderDetailModal.vue'
 import ToastContainer from './components/ToastContainer.vue'
@@ -92,6 +94,8 @@ const dropTab = (e: DragEvent, index: number) => {
 const onKey = (e: KeyboardEvent) => {
   if (e.defaultPrevented || !active.value || e.isComposing) return
   const key = e.key.toLowerCase()
+  // Let WebView2 copy selected text before dispatching file shortcuts.
+  if (e.ctrlKey && key === 'c' && window.getSelection()?.toString()) return
   const target = e.target as HTMLElement
   if (target.closest('[role="dialog"],.modal-overlay,.workbench-modal') ||
     document.querySelector('[aria-modal="true"],.reader-shell,.confirm-overlay,.workbench-modal')) return
@@ -364,6 +368,8 @@ onUnmounted(() => {
       @close="changesPath = null; refreshViews()" />
     <FolderDetailModal v-if="editFolder" :item="editFolder" :allTags="allTags"
       @close="editFolder = null" @updated="refreshViews" @deleted="editFolder = null; refreshViews()" />
+    <FileMenu/>
+    <ScanWizardModal v-if="manualPaths" path="" :paths="manualPaths" @applied="refreshViews" @close="manualPaths=null"/>
     <ScanWizardModal v-if="rulesPath" :path="rulesPath" @applied="refreshViews" @close="rulesPath = null" />
     <RebuildDialog v-if="showRebuild && !cleanupOpen" :status="indexStatus" :drives="drives" :folder="rebuildFolder"
       @start="runRebuild" @close="showRebuild = false" />

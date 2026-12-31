@@ -40,7 +40,7 @@ const emit = defineEmits<{
         <li
           v-for="s in suggestions"
           :key="s.id"
-          @mousedown.prevent="emit('selectSuggestion', s)"
+          @mousedown.prevent="!$event.altKey && emit('selectSuggestion', s)"
         >
           # {{ s.name }}
         </li>

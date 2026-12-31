@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { provideTagVisibility } from '../composables/useTagVisibility'
 import { computed, ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
 import type { Tag } from '../api'
@@ -183,6 +184,7 @@ function command(action: string) {
   if (['undo','redo'].includes(action)) return fileAction(action, [], null)
   return viewer.value?.command(action)
 }
+provideTagVisibility(()=>panel.value==='tags'?null:source.value)
 const editPath = () => address.value?.edit()
 watch(() => props.active, active => { if (!active) endDrag() })
 defineExpose({ reload, refresh, refreshTags, refreshResults, command, editPath, go })
@@ -253,7 +255,7 @@ defineExpose({ reload, refresh, refreshTags, refreshResults, command, editPath, 
 .context-sidebar { position: absolute; inset: 0 auto 0 0; width: var(--sidebar-width); border-right: 1px solid var(--line-default); background: var(--surface-canvas); }
 .sidebar-content { min-height: 0; overflow: hidden; }
 .settings-footer { display: flex; align-items: stretch; gap: 5px; flex: none; border-top: 1px solid var(--line-default); padding: 6px 7px; }
-.open-settings { flex: 1; display: flex; justify-content: center; align-items: center; gap: 9px; padding: 8px 4px; background: transparent; color: var(--content-primary); border-radius: 5px; font-size: clamp(12px, .9rem, 18px); }
+.open-settings { flex: 1; display: flex; justify-content: center; align-items: center; gap: 9px; padding: 8px 4px; background: transparent; color: var(--content-primary); border-radius: 5px; font-size: var(--sidebar-action-font-size); }
 .open-settings:hover { background: var(--surface-hover); }
 .open-settings:focus-visible { outline: 2px solid var(--accent); }
 nav { display: flex; gap: 5px; padding: 5px 7px; min-height: 40px; }

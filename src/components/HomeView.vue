@@ -17,7 +17,7 @@ const emit = defineEmits<{
   (e:'filter', filter:GalleryFilter): void
   (e:'tagTab', id:number): void
 }>()
-const titles = { folders:'快速存取', tags:'常用標籤', saved:'儲存篩選', drives:'本機磁碟' } as const
+const titles = { folders:'我的最愛', tags:'常用標籤', saved:'儲存篩選', drives:'本機磁碟' } as const
 type Section = keyof typeof titles
 const defaults = (Object.keys(titles) as Section[]).map(id => ({ id, visible:true, expanded:true }))
 const sections = ref(readJSON('ctp:home', defaults))
@@ -79,7 +79,7 @@ function start(e:DragEvent,path:string,folder:boolean) {
             </button>
             <button v-if="section.id==='folders'" title="取消釘選" @click="togglePin(path)"><AppIcon name="pin" :size="14"/></button>
           </div>
-          <p v-if="section.id==='folders' && !favorites.length">在資料夾按右鍵加入快速存取。</p>
+          <p v-if="section.id==='folders' && !favorites.length">在資料夾按右鍵加入我的最愛。</p>
         </template>
         <template v-else-if="section.id==='tags'">
           <button v-for="tag in frequent" :key="tag.id" class="entry" @auxclick.middle.prevent="emit('tagTab',tag.id)"

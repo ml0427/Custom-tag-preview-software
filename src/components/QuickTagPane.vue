@@ -9,8 +9,10 @@ const props = defineProps<{
   items: Item[];
   total: number;
   busy: boolean;
+  hideHeading?: boolean;
 }>();
 const emit = defineEmits<{
+  (e:'clear'):void;
   (e: 'change', tag: Tag | string, add: boolean): void;
 }>();
 const search = ref('');
@@ -39,7 +41,7 @@ watch(() => props.busy, busy => {
 
 <template>
   <section class="quick-pane" aria-label="快速貼標">
-    <h2>{{ total > 1 ? '批次貼標' : '快速貼標' }}</h2>
+    <h2 v-if="!hideHeading">{{ total > 1 ? '批次貼標' : '快速貼標' }}<button v-if="counts.size" class="clear-all" :disabled="busy" @click="emit('clear')">清除全部標籤…</button></h2>
     <div class="quick-search">
       <AppIcon name="search" :size="16" />
       <input ref="field" v-model="search" placeholder="搜尋或建立標籤" aria-label="搜尋或建立標籤" :disabled="busy"
@@ -76,7 +78,8 @@ watch(() => props.busy, busy => {
 </template>
 
 <style scoped>
-.quick-pane { border-top: 1px solid var(--line-subtle); }
+.clear-all { float:right; color:var(--color-danger); font-size:.8em; }
+.quick-pane:not(:first-child) { border-top: 1px solid var(--line-subtle); }
 .quick-search, .quick-tag { display: flex; align-items: center; gap: 6px; }
 h2 { padding: 12px 16px 10px; font-size: 1em; font-weight: 600; }
 .name { flex: 1; min-width: 45px; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
@@ -92,6 +95,7 @@ h2 { padding: 12px 16px 10px; font-size: 1em; font-weight: 600; }
   color: var(--content-secondary);
   height: 38px;
 }
+.quick-search:first-child { margin-top: 12px; }
 .quick-search:focus-within { border-color: var(--accent); box-shadow: var(--ring-focus); }
 input, button { font: inherit; background: transparent; color: inherit; padding: 0; border: none; }
 input { flex: 1; min-width: 0; outline: none; }

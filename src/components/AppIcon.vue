@@ -3,7 +3,7 @@ import { defineComponent, type PropType } from 'vue';
 
 export type AppIconName =
   | 'home' | 'copy' | 'cut' | 'paste' | 'rename' | 'new' | 'sort'
-  | 'archive'
+  | 'book' | 'archive'
   | 'folder'
   | 'tag'
   | 'shield'
@@ -62,6 +62,7 @@ export default defineComponent({
     aria-hidden="true"
   >
     <path v-if="name === 'home'" d="M3 10l9-8 9 8v11h-6v-7H9v7H3z" />
+    <path v-else-if="name === 'book'" d="M12 6C9 4 6 4 2 5v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14"/>
     <path v-else-if="name === 'copy'" d="M8 4h12v12H8zM5 8H3v13h12v-2"/>
     <path v-else-if="name === 'cut'" d="M9 16 18 3M15 16 6 3M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/>
     <path v-else-if="name === 'paste'" d="M8 5H5v16h14V5h-3M8 3h8v4H8z"/>

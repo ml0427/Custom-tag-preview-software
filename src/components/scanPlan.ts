@@ -1,3 +1,5 @@
+import { shallowRef } from 'vue';
+export const manualPaths=shallowRef<string[]|null>(null);
 import { invoke } from '@tauri-apps/api/core';
 import type { FolderRulePreset, ItemType } from '../api';
 
@@ -9,6 +11,7 @@ export interface FolderRuleSettings {
 export interface FolderRuleChoice {
   path: string;
   presetId: number | null;
+  presetIds?:number[]; paths?:string[]; excluded?:string[]; files?:boolean; folders?:boolean;
   recursive: boolean;
   existing: boolean;
   clear: boolean;

@@ -26,7 +26,6 @@ const item = (overrides: Partial<Item>): Item => ({
   fileModifiedAt: null,
   coverCachePath: null,
   fingerprint: null,
-  note: null,
   category: null,
   existsOnDisk: true,
   missingSince: null,

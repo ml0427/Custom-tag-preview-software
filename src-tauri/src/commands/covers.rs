@@ -27,6 +27,24 @@ fn is_image(path: &Path) -> bool {
     matches_extension(path, &["jpg", "jpeg", "png", "gif", "webp", "bmp"])
 }
 
+#[tauri::command]
+pub async fn readable_path(path: String) -> Result<bool, String> {
+    blocking(move || {
+        let p = Path::new(&path);
+        if !p.is_dir() {
+            return Ok(p.is_file() && is_archive(p));
+        }
+        for entry in fs::read_dir(p)? {
+            let Ok(entry) = entry else { continue };
+            if is_image(&entry.path()) && entry.file_type().is_ok_and(|t| t.is_file()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
+    .await
+}
+
 fn path_for(store: &Store, id: i64) -> Result<PathBuf> {
     store.lock()?.path(id)
 }
@@ -167,7 +185,7 @@ pub fn cached_image(token: &str) -> Option<Vec<u8>> {
 pub async fn ensure_thumb_cache(id: i64, store: State<'_, Store>) -> Result<String, String> {
     let (path, cover) = cover_for(&store, id).map_err(|e| e.to_string())?;
     let policy = store.lock().map_err(|e| e.to_string())?.policy.clone();
-    if cover.is_none() && !path.parent().is_some_and(|dir| policy.managed(dir)) {
+    if !path.parent().is_some_and(|dir| policy.managed(dir)) {
         return crate::shell::native_image(path.to_string_lossy().into_owned(), 256, false).await;
     }
     blocking(move || {

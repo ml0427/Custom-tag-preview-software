@@ -1,6 +1,5 @@
 use super::{
-    folder_rule_presets::{active_type, enabled_for, selection},
-    rules::{compile, evaluate_grouped},
+    folder_rule_presets::{selection, Compiled},
     tag_groups::{assign_groups, GroupHits},
 };
 use crate::storage::{file_name, Library, Metadata};
@@ -16,10 +15,19 @@ use std::{
 #[serde(rename_all = "camelCase")]
 pub struct RuleChoice {
     path: String,
-    // null = inherit, zero = opt out, positive = explicit assignment
+    #[serde(default)]
+    pub(super) preset_ids: Vec<i64>,
+    #[serde(default)]
+    pub(super) paths: Vec<PathBuf>,
+    #[serde(default)]
+    excluded: Vec<PathBuf>,
+    #[serde(default = "yes")]
+    pub(super) files: bool,
+    #[serde(default)]
+    pub(super) folders: bool,
     pub(super) preset_id: Option<i64>,
     pub(super) recursive: bool,
-    existing: bool,
+    pub(super) existing: bool,
     clear: bool,
 }
 
@@ -45,7 +53,10 @@ pub(super) struct Batch {
     writes: Vec<(PathBuf, Metadata, GroupHits)>,
 }
 
-fn is_link(meta: &fs::Metadata) -> bool {
+fn yes() -> bool {
+    true
+}
+pub(super) fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -57,126 +68,189 @@ fn is_link(meta: &fs::Metadata) -> bool {
 }
 
 pub(super) fn build(lib: &Library, input: &RuleChoice) -> Result<Batch> {
-    let root = Path::new(&input.path);
+    use std::collections::BTreeMap;
+    let preset = selection(lib, input)?;
+    let compiled = Compiled::new(lib, &preset)?;
+    let manual = !input.paths.is_empty();
+    ensure!(!manual || !compiled.sets.is_empty(), "請選擇規則集");
     ensure!(
-        root.is_absolute()
-            && root.is_dir()
-            && !root
-                .components()
-                .any(|c| c.as_os_str().eq_ignore_ascii_case(".ctp")),
-        "請選擇可讀取的資料夾"
-    );
-    let preset = selection(lib, root, input)?;
-    let selected = preset
-        .as_ref()
-        .filter(|p| p.preset_type_id != 0)
-        .map(|p| active_type(lib, p).context("找不到原先的規則集，請重新指定"))
-        .transpose()?;
-    let recursive = preset.as_ref().is_some_and(|p| p.apply_to_subfolders);
-    let matchers = compile(selected.map_or(&[][..], |t| t.tag_rules.as_slice()))?;
-    ensure!(
-        !input.clear || (input.existing && !matchers.is_empty()),
-        "清除標籤需要選擇有效規則，並套用至既有檔案"
+        !input.clear || (input.existing && !compiled.sets.is_empty()),
+        "覆蓋需要選擇規則"
     );
     let mut state = Sha256::new();
-    state.update(serde_json::to_vec(&(input, &preset, selected))?);
+    state.update(serde_json::to_vec(&(
+        &input.path,
+        &input.paths,
+        &preset,
+        input.recursive,
+        input.existing,
+        input.clear,
+        &lib.rules.types,
+    ))?);
     let mut preview = FolderPlan::default();
-    let mut writes = Vec::new();
-    let mut dirs = vec![root.to_owned()];
+    let mut edits: BTreeMap<PathBuf, (Metadata, GroupHits)> = BTreeMap::new();
+    let root = Path::new(&input.path);
+    let mut dirs = if manual {
+        vec![]
+    } else {
+        vec![root.to_owned()]
+    };
+    let mut targets = input.paths.clone();
     while let Some(dir) = dirs.pop() {
-        // Stop here, before opening an excluded descendant's .ctp. A separately
-        // managed location below this boundary owns its own rules.
-        if !lib.policy.managed(&dir) {
-            continue;
-        }
+        ensure!(
+            dir.is_absolute() && dir.is_dir() && !is_link(&fs::symlink_metadata(&dir)?),
+            "無效資料夾 {}",
+            dir.display()
+        );
+        lib.policy.require_write(&dir)?;
         let mut data = lib.read(&dir)?;
+        let old = super::folder_rule_presets::binding(&dir, &data)?;
+        let mut next = preset.clone();
+        // Recursive assignments add bindings without replacing other sets on descendants.
+        if dir != root {
+            if let Some(p) = old.clone().filter(|p| p.preset_type_id > 0) {
+                let ids: Vec<_> = std::iter::once(&next)
+                    .chain(&next.additional)
+                    .map(|b| b.preset_type_id)
+                    .collect();
+                for mut binding in std::iter::once(p.clone()).chain(p.additional) {
+                    if !ids.contains(&binding.preset_type_id) {
+                        binding.additional.clear();
+                        binding.known_children.clear();
+                        next.additional.push(binding);
+                    }
+                }
+            }
+        }
+        let mut paths = fs::read_dir(&dir)?
+            .map(|e| e.map(|x| x.path()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        paths.sort();
+        state.update(serde_json::to_vec(&(&dir, &data, &paths))?);
+        preview.folders += 1;
+        data.evaluated.clear();
+        for path in paths {
+            if path.file_name().is_some_and(|n| {
+                n.eq_ignore_ascii_case(".ctp") || n.to_string_lossy().starts_with(".ctp-tmp-")
+            }) {
+                continue;
+            }
+            let name = file_name(&path)?;
+            let meta = fs::symlink_metadata(&path)?;
+            if is_link(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
+                next.known_children.insert(name.clone());
+                if input.recursive && next.preset_type_id > 0 {
+                    dirs.push(path.clone());
+                } else if let Some(prev) = old.as_ref().filter(|p| {
+                    p.preset_type_id > 0
+                        && (p.independent || p.apply_to_subfolders)
+                        && !p.known_children.contains(&name)
+                }) {
+                    let mut child = lib.read(&path)?;
+                    if child.preset.is_none() {
+                        let mut frozen = prev.clone();
+                        frozen.known_children.clear();
+                        child.preset = Some(frozen);
+                        edits.insert(path.clone(), (child, GroupHits::new()));
+                    }
+                }
+            } else if meta.is_file() && next.preset_type_id > 0 {
+                data.evaluated.insert(name.clone());
+            } else {
+                continue;
+            }
+            if compiled.matches(&name, meta.is_dir()) {
+                if input.existing {
+                    targets.push(path)
+                } else {
+                    preview.files += 1
+                }
+            }
+        }
+        data.preset = Some(next);
+        edits.insert(dir, (data, GroupHits::new()));
+    }
+    targets.sort();
+    targets.dedup();
+    let excluded: std::collections::BTreeSet<_> = input.excluded.iter().collect();
+    for path in targets {
+        let meta = fs::symlink_metadata(&path)?;
+        ensure!(
+            path.is_absolute() && !is_link(&meta),
+            "不支援連結或相對路徑"
+        );
+        let folder = meta.is_dir();
+        let name = file_name(&path)?;
+        let dir = if folder {
+            path.as_path()
+        } else {
+            path.parent().context("缺少資料夾")?
+        };
+        lib.policy.require_write(dir)?;
+        preview.files += 1;
         let mut hits = GroupHits::new();
-        if dir != root && data.preset.is_some() {
+        let desired = compiled.labels(&name, folder, &mut hits);
+        if desired.is_empty() {
             continue;
         }
-        state.update(serde_json::to_vec(&(&dir, &data))?);
-        preview.folders += 1;
-        if dir == root {
-            data.preset = if input.preset_id.is_some() {
-                preset.clone()
-            } else {
-                None
-            };
+        if !edits.contains_key(dir) {
+            edits.insert(dir.to_owned(), (lib.read(dir)?, GroupHits::new()));
         }
-        if let Some(t) = selected {
-            let mut paths = fs::read_dir(&dir)
-                .with_context(|| format!("無法讀取 {}", dir.display()))?
-                .map(|e| e.map(|x| x.path()))
-                .collect::<std::io::Result<Vec<_>>>()?;
-            paths.sort();
-            for path in paths {
-                if path
-                    .file_name()
-                    .is_some_and(|name| name.eq_ignore_ascii_case(".ctp"))
-                {
-                    continue;
-                }
-                let meta = fs::symlink_metadata(&path)
-                    .with_context(|| format!("無法讀取 {}", path.display()))?;
-                if is_link(&meta) {
-                    continue;
-                }
-                if meta.is_dir() {
-                    if recursive {
-                        dirs.push(path)
-                    }
-                    continue;
-                }
-                if !meta.is_file() {
-                    continue;
-                }
-                let name = file_name(&path)?;
-                if !enabled_for(&name, &t.extensions) {
-                    continue;
-                }
-                preview.files += 1;
-                state.update(serde_json::to_vec(&(&path, meta.len(), meta.modified()?))?);
-                // Unchecked "apply to existing" still establishes a baseline.
-                data.evaluated.insert(name.clone());
-                if !input.existing {
-                    continue;
-                }
-                let desired = evaluate_grouped(&matchers, &name, &mut hits);
-                let current = data
-                    .files
-                    .get(&name)
-                    .map(|e| e.tags.as_slice())
-                    .unwrap_or_default();
-                let added: Vec<_> = desired
-                    .iter()
-                    .filter(|tag| !current.contains(tag))
-                    .cloned()
-                    .collect();
-                let removed: Vec<_> = current
-                    .iter()
-                    .filter(|tag| input.clear && !desired.contains(tag))
-                    .cloned()
-                    .collect();
-                if added.is_empty() && removed.is_empty() {
-                    continue;
-                }
-                let entry = data.files.entry(name).or_default();
-                if entry.size.is_none() {
-                    entry.stamp(&meta);
-                }
-                entry.tags.retain(|t| !removed.contains(t));
-                entry.tags.extend(added.iter().cloned());
-                preview.changes.push(Change {
-                    path,
-                    added,
-                    removed,
-                });
-            }
+        let (data, groups) = edits.get_mut(dir).unwrap();
+        let current = if folder {
+            data.folder.tags.clone()
         } else {
-            data.evaluated.clear();
+            data.files
+                .get(&name)
+                .map(|e| e.tags.clone())
+                .unwrap_or_default()
+        };
+        state.update(serde_json::to_vec(&(
+            &path,
+            &current,
+            meta.len(),
+            meta.modified()?,
+        ))?);
+        let added: Vec<_> = desired
+            .iter()
+            .filter(|t| !current.contains(t))
+            .cloned()
+            .collect();
+        let removed: Vec<_> = current
+            .iter()
+            .filter(|t| input.clear && !desired.contains(t))
+            .cloned()
+            .collect();
+        if excluded.contains(&path) {
+            continue;
         }
-        writes.push((dir, data, hits));
+        groups.extend(hits);
+        if added.is_empty() && removed.is_empty() {
+            continue;
+        }
+        let entry = if folder {
+            &mut data.folder
+        } else {
+            data.files.entry(name).or_default()
+        };
+        if !folder && entry.size.is_none() {
+            entry.stamp(&meta);
+        }
+        entry.tags.retain(|t| !removed.contains(t));
+        entry.tags.extend(added.iter().cloned());
+        preview.changes.push(Change {
+            path,
+            added,
+            removed,
+        });
     }
+    let writes = edits
+        .into_iter()
+        .map(|(dir, (data, hits))| (dir, data, hits))
+        .collect();
     preview.snapshot = format!("{:x}", state.finalize());
     Ok(Batch { preview, writes })
 }
@@ -197,6 +271,11 @@ pub(super) fn apply(
     // at the parent and accidentally apply it on the next directory listing.
     let total = batch.writes.len();
     for (i, (dir, data, hits)) in batch.writes.into_iter().rev().enumerate() {
+        if !input.paths.is_empty()
+            && serde_json::to_vec(&lib.read(&dir)?)? == serde_json::to_vec(&data)?
+        {
+            continue;
+        }
         lib.commit(&dir, data).with_context(|| {
             format!(
                 "已寫入 {i} 個資料夾，{} 處理失敗，其餘 {} 個尚未執行",
@@ -218,6 +297,11 @@ mod tests {
     fn choice(root: &Path, lib: &Library) -> RuleChoice {
         RuleChoice {
             path: root.to_string_lossy().into_owned(),
+            preset_ids: vec![],
+            paths: vec![],
+            excluded: vec![],
+            files: true,
+            folders: false,
             preset_id: Some(
                 lib.rules
                     .types
@@ -242,6 +326,48 @@ mod tests {
             modified_seconds: None,
             extension: Some("zip".into()),
         }
+    }
+
+    #[test]
+    fn manual_union_deduplicates_skips_empty_and_never_binds() -> Result<()> {
+        let tmp = tempdir()?;
+        let mut lib = Library::managed_fixture(tmp.path().join("app"))?;
+        let dir = tmp.path().join("books");
+        fs::create_dir(&dir)?;
+        let matched = dir.join("[A] Book.zip");
+        let skipped = dir.join("no match.zip");
+        let unchecked = dir.join("[B] ignored.zip");
+        for p in [&matched, &skipped, &unchecked] {
+            fs::write(p, b"x")?;
+            lib.edit(p, |e| e.tags.push("keep".into()))?;
+        }
+        let mut input = choice(&dir, &lib);
+        let mut second = lib
+            .rules
+            .types
+            .iter()
+            .find(|t| Some(t.id) == input.preset_id)
+            .unwrap()
+            .clone();
+        second.id = 365;
+        second.name = "book".into();
+        let mut extra = second.tag_rules[0].clone();
+        extra.pattern = "(Book)".into();
+        second.tag_rules.push(extra);
+        lib.rules.types.push(second);
+        input.preset_ids = vec![365];
+        input.clear = true;
+        input.paths = vec![matched.clone(), skipped.clone(), unchecked.clone()];
+        let preview = build(&lib, &input)?.preview;
+        assert_eq!(preview.changes.len(), 2);
+        input.excluded = vec![unchecked];
+        apply(&mut lib, &input, Some(preview.snapshot))?;
+        let data = lib.read(&dir)?;
+        assert!(data.preset.is_none());
+        assert_eq!(data.files["[A] Book.zip"].tags, ["A", "Book"]);
+        assert_eq!(data.files["no match.zip"].tags, ["keep"]);
+        assert_eq!(data.files["[B] ignored.zip"].tags, ["keep"]);
+        Ok(())
     }
 
     #[test]
@@ -320,7 +446,40 @@ mod tests {
     }
 
     #[test]
-    fn override_and_disabled_subtrees_are_excluded_from_parent() -> Result<()> {
+    fn new_descendants_keep_the_binding_from_before_parent_unbinds() -> Result<()> {
+        let tmp = tempdir()?;
+        let mut lib = Library::managed_fixture(tmp.path().join("app"))?;
+        let root = tmp.path().join("books");
+        let existing = root.join("existing");
+        fs::create_dir_all(&existing)?;
+        let mut input = choice(&root, &lib);
+        input.recursive = false;
+        input.existing = false;
+        apply(&mut lib, &input, None)?;
+        let deep = root.join("new/deep");
+        fs::create_dir_all(&deep)?;
+        let bound = |lib: &Library, dir: &Path| {
+            super::super::folder_rule_presets::effective(lib, dir).map(|p| p.is_some())
+        };
+        assert!(!bound(&lib, &existing)?);
+        let id = lib.register(&existing);
+        super::super::items::rename(&mut lib, id, "other")?;
+        assert!(!bound(&lib, &root.join("other"))?);
+        fs::create_dir(&existing)?;
+        assert!(bound(&lib, &existing)?);
+        assert!(bound(&lib, &deep)?);
+        input.preset_id = None;
+        apply(&mut lib, &input, None)?;
+        assert!(!bound(&lib, &root)?);
+        assert!(bound(&lib, &deep)?);
+        let later = root.join("later");
+        fs::create_dir(&later)?;
+        assert!(!bound(&lib, &later)?);
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_recursive_action_adds_bindings_once() -> Result<()> {
         let tmp = tempdir()?;
         let mut lib = Library::managed_fixture(tmp.path().join("app"))?;
         let root = tmp.path().join("books");
@@ -338,13 +497,10 @@ mod tests {
         apply(&mut lib, &own, None)?;
         let input = choice(&root, &lib);
         let plan = apply(&mut lib, &input, None)?;
-        assert_eq!(plan.files, 1);
-        assert_eq!(plan.changes.len(), 1);
-        assert_eq!(lib.read(&root.join("use"))?.files[file].tags, vec!["A"]);
-        for part in ["skip", "own"] {
-            let dir = root.join(part);
-            apply_new_files(&mut lib, &dir, &[self::file(&dir, file)])?;
-            assert!(lib.read(&dir)?.files.is_empty());
+        assert_eq!(plan.files, 3);
+        assert_eq!(plan.changes.len(), 3);
+        for part in ["use", "own", "skip"] {
+            assert_eq!(lib.read(&root.join(part))?.files[file].tags, vec!["A"]);
         }
         let child = root.join("use/new");
         fs::create_dir(&child)?;
@@ -365,7 +521,7 @@ mod tests {
         fs::write(&path, "a")?;
         lib.edit(&path, |e| {
             e.tags.push("Manual".into());
-            e.note = "Note".into();
+            e.category = Some("Note".into());
             e.cover = Some("3.jpg".into())
         })?;
         let mut input = choice(&dir, &lib);
@@ -374,7 +530,7 @@ mod tests {
         input.clear = true;
         let review = build(&lib, &input)?.preview;
         assert_eq!(review.changes[0].removed, vec!["Manual"]);
-        lib.edit(&path, |e| e.note = "Changed".into())?;
+        lib.edit(&path, |e| e.category = Some("Changed".into()))?;
         assert!(apply(&mut lib, &input, Some(review.snapshot)).is_err());
         let saved = lib.rules.types.clone();
         lib.rules
@@ -391,13 +547,13 @@ mod tests {
         apply(&mut lib, &input, Some(review.snapshot))?;
         let data = lib.read(&dir)?;
         assert_eq!(data.files[name].tags, vec!["A"]);
-        assert_eq!(data.files[name].note, "Changed");
+        assert_eq!(data.files[name].category.as_deref(), Some("Changed"));
         assert_eq!(data.files[name].cover.as_deref(), Some("3.jpg"));
         Ok(())
     }
 
     #[test]
-    fn rules_do_not_cross_browse_or_tags_only_boundaries() -> Result<()> {
+    fn turning_off_display_does_not_stop_bindings_and_unbinding_preserves_tags() -> Result<()> {
         use super::super::folder_rule_presets::effective;
         use crate::{policy::Mode, storage::Store};
         let tmp = tempdir()?;
@@ -414,41 +570,26 @@ mod tests {
             fs::write(dir.join(name), b"x")?;
         }
         let input = choice(&root, &lib);
-        assert!(build(&lib, &input).is_err());
-        assert!(apply(&mut lib, &input, None).is_err());
-        assert!(!root.join(".ctp").exists());
-        lib.policy.set(&root, Some(Mode::Full))?;
-        lib.policy.set(&browse, Some(Mode::Browse))?;
         lib.policy.set(&tags, Some(Mode::Tags))?;
-        lib.policy.set(&nested, Some(Mode::Full))?;
-        let before = build(&lib, &input)?.preview;
-        assert_eq!(before.files, 2);
-        assert_eq!(before.folders, 2);
-        apply(&mut lib, &input, Some(before.snapshot))?;
-        assert_eq!(lib.read(&normal)?.files[name].tags, vec!["Author"]);
-        for dir in [&browse, &tags, &nested] {
-            assert!(effective(&lib, dir)?.is_none());
-            apply_new_files(&mut lib, dir, &[file(dir, name)])?;
-            assert!(!dir.join(".ctp").exists());
-            assert!(crate::commands::destination_tags(&lib, &dir.join(name))?
-                .0
-                .is_empty());
+        lib.policy.set(&browse, Some(Mode::Browse))?;
+        let preview = build(&lib, &input)?.preview;
+        assert_eq!(preview.files, 5);
+        assert!(!root.join(".ctp").exists());
+        apply(&mut lib, &input, Some(preview.snapshot))?;
+        let mut unbind = choice(&root, &lib);
+        unbind.preset_id = Some(0);
+        unbind.recursive = false;
+        apply(&mut lib, &unbind, None)?;
+        assert!(effective(&lib, &root)?.is_none());
+        for dir in [&browse, &tags, &nested, &normal] {
+            assert!(effective(&lib, dir)?.is_some());
+            assert_eq!(lib.read(dir)?.files[name].tags, vec!["Author"]);
+            let fresh = "[New] title.zip";
+            fs::write(dir.join(fresh), b"x")?;
+            apply_new_files(&mut lib, dir, &[file(dir, fresh)])?;
+            assert_eq!(lib.read(dir)?.files[fresh].tags, vec!["New"]);
         }
-        assert!(build(&lib, &choice(&tags, &lib)).is_err());
-        let nested_choice = choice(&nested, &lib);
-        apply(&mut lib, &nested_choice, None)?;
-        assert_eq!(lib.read(&nested)?.files[name].tags, vec!["Author"]);
-        // Disabling an existing local preset must not mark files as evaluated.
-        let fresh = "[New] title.zip";
-        fs::write(nested.join(fresh), b"x")?;
-        let path = nested.join(".ctp/metadata.json");
-        let before = fs::read(&path)?;
-        for mode in [Mode::Tags, Mode::Browse] {
-            lib.policy.set(&nested, Some(mode))?;
-            assert!(effective(&lib, &nested)?.is_none());
-            apply_new_files(&mut lib, &nested, &[file(&nested, fresh)])?;
-            assert_eq!(fs::read(&path)?, before);
-        }
+        assert_eq!(lib.read(&root)?.files[name].tags, vec!["Author"]);
         Ok(())
     }
 }

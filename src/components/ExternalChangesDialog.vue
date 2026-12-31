@@ -84,7 +84,7 @@ const hasAny = computed(() => changes.value.length > 0);
             <div class="group-title">
               <span class="kind-badge kind-modified">可能移動或改名</span>
               <span class="group-count">{{ relocatedList.length }}</span>
-              <span class="group-desc">確認原位置後，標籤、備註與開啟次數會沿用到新位置。</span>
+              <span class="group-desc">確認原位置後，標籤與開啟次數會沿用到新位置。</span>
             </div>
             <ul class="change-list">
               <li v-for="change in relocatedList" :key="change.path" class="change-row relocation">

@@ -22,11 +22,13 @@ export async function readPanePreview(file: FileItem, item: Item | undefined, se
 </script>
 
 <script setup lang="ts">
+import { useTagVisibility } from '../composables/useTagVisibility'
 import { computed, ref, watch } from 'vue';
 import AppIcon from './AppIcon.vue';
 import { pathKey } from '../utils/pathKey';
 import { formatSize } from '../utils/format';
 
+const showTags = useTagVisibility()
 const props = defineProps<{
   editing: boolean;
   files: FileItem[];
@@ -113,13 +115,13 @@ watch([
         <dt>類型</dt><dd>{{ file.isDir ? '資料夾' : file.extension ? file.extension.toUpperCase() + ' 檔案' : '檔案' }}</dd>
         <dt>大小</dt><dd>{{ file.isDir ? '—' : sizeText(file.fileSize ?? item?.fileSize) }}</dd>
         <dt>修改日期</dt><dd>{{ date }}</dd>
-        <dt>標籤</dt>
-        <dd class="chips">
+        <dt v-if="showTags">標籤</dt>
+        <dd v-if="showTags" class="chips">
           <button v-for="tag in item?.tags" :key="tag.id" type="button" :title="'查看標籤 ' + tag.name"
             @click="emit('tagClick', tag)">{{ tag.name }}</button>
           <template v-if="!item?.tags.length">—</template>
         </dd>
-        <dt>備註</dt><dd class="note">{{ item?.note || '—' }}</dd>
+
         <dt>路徑</dt><dd>{{ file.path }}</dd>
       </dl>
     </template>
@@ -151,7 +153,6 @@ dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 12px
 .chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .chips button { cursor: pointer; color: var(--accent); font: inherit; overflow-wrap: anywhere; max-width: 100%; border: none; background: var(--accent-bg-subtle); padding: 1px 7px; border-radius: var(--radius-sm); }
 .chips button:hover { text-decoration: underline; }
-.note { white-space: pre-wrap; }
 @container (width < 240px) {
   dl { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   dd { margin-bottom: 8px; }

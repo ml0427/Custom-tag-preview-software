@@ -13,6 +13,7 @@ use tauri::State;
 pub enum Mode {
     Browse,
     Tags,
+    Thumbs,
     Full,
 }
 
@@ -75,7 +76,7 @@ impl FolderPolicy {
         };
         let rules = read().map_err(|e| {
             format!(
-                "資料夾管理設定讀取失敗，暫時採用純瀏覽。請檢查 {}。{e:#}",
+                "無法讀取啟用功能設定，暫時停用標籤顯示、縮圖快取及資料寫入。請檢查 {}。{e:#}",
                 file.display()
             )
         });
@@ -121,15 +122,15 @@ impl FolderPolicy {
             .unwrap_or(Mode::Browse)
     }
     pub fn managed(&self, dir: &Path) -> bool {
-        self.mode(dir) == Mode::Full
+        matches!(self.mode(dir), Mode::Full | Mode::Thumbs)
     }
     pub fn writable(&self, dir: &Path) -> bool {
-        self.mode(dir) != Mode::Browse
+        normalized(dir).is_ok() && self.read(|_| ()).is_ok()
     }
     pub fn require_write(&self, dir: &Path) -> Result<()> {
         ensure!(
             self.writable(dir),
-            "「{}」為純瀏覽，請先在「資料夾管理」啟用「僅儲存標籤」或「完整管理」。",
+            "「{}」資料夾設定無效，無法寫入。",
             dir.display()
         );
         Ok(())
@@ -139,13 +140,17 @@ impl FolderPolicy {
         let p = normalized(dir)?;
         self.read(|r| {
             ensure!(
-                self.effective(r, &p).mode == Mode::Full,
+                matches!(self.effective(r, &p).mode, Mode::Full | Mode::Thumbs),
                 "此位置未啟用縮圖快取"
             );
             write()
         })?
     }
+    #[cfg(test)]
     pub fn set(&self, dir: &Path, mode: Option<Mode>) -> Result<()> {
+        self.configure(dir, mode, false)
+    }
+    pub fn configure(&self, dir: &Path, mode: Option<Mode>, recursive: bool) -> Result<()> {
         let path = normalized(dir)?;
         let mut guard = self
             .rules
@@ -154,13 +159,74 @@ impl FolderPolicy {
         let rules = guard.as_mut().map_err(|e| anyhow!("{e}"))?;
         let mut next = rules.clone();
         if let Some(mode) = mode {
-            ensure!(path.is_dir(), "找不到資料夾");
+            ensure!(
+                path.is_dir() && !crate::platform::linked(&path),
+                "無法設定不存在的資料夾或連結"
+            );
+            // Freeze the previous values at child boundaries before changing this location.
+            let previous = self.effective(rules, &path).mode;
+            if recursive || previous != mode {
+                let depth = if recursive { usize::MAX } else { 1 };
+                for entry in walkdir::WalkDir::new(&path)
+                    .min_depth(1)
+                    .max_depth(depth)
+                    .follow_links(false)
+                    .into_iter()
+                    .filter_entry(|e| {
+                        !e.file_name().eq_ignore_ascii_case(".ctp")
+                            && !e.file_name().to_string_lossy().starts_with(".ctp-tmp-")
+                            && !e.path_is_symlink()
+                            && (!e.file_type().is_dir() || !crate::platform::linked(e.path()))
+                    })
+                {
+                    let e = entry?;
+                    if !e.file_type().is_dir() {
+                        continue;
+                    }
+                    let child = normalized(e.path())?;
+                    let slot = next.entry(id(&child)).or_insert(Setting {
+                        path: child,
+                        mode: previous,
+                    });
+                    if recursive {
+                        slot.mode = mode;
+                    }
+                }
+            }
             next.insert(id(&path), Setting { path, mode });
         } else {
             next.remove(&id(&path));
         }
         atomic_json(&self.file, &next.values().cloned().collect::<Vec<_>>())?;
         *rules = next;
+        Ok(())
+    }
+    pub fn relocate(&self, from: &Path, to: &Path) -> Result<()> {
+        let mut guard = self
+            .rules
+            .write()
+            .map_err(|_| anyhow!("無法取得功能設定"))?;
+        let rules = guard.as_mut().map_err(|e| anyhow!("{e}"))?;
+        let mut next = rules.clone();
+        let mut changed = false;
+        for (key, value) in rules.iter() {
+            if let Ok(rel) = value.path.strip_prefix(from) {
+                let path = to.join(rel);
+                changed = true;
+                next.remove(key);
+                next.insert(
+                    id(&path),
+                    Setting {
+                        path,
+                        mode: value.mode,
+                    },
+                );
+            }
+        }
+        if changed {
+            atomic_json(&self.file, &next.values().cloned().collect::<Vec<_>>())?;
+            *rules = next;
+        }
         Ok(())
     }
     fn list(&self) -> Result<Vec<Setting>> {
@@ -188,12 +254,14 @@ pub fn set_folder_mode(
     store: State<'_, Store>,
     path: PathBuf,
     mode: Option<Mode>,
+    recursive: Option<bool>,
 ) -> Result<Vec<Setting>, String> {
     let _lock = crate::commands::exclusive_for_policy().map_err(|e| e.to_string())?;
     let entries = store
         .wait_for_writer()
         .and_then(|lib| {
-            lib.policy.set(&path, mode)?;
+            lib.policy
+                .configure(&path, mode, recursive.unwrap_or(false))?;
             lib.policy.list()
         })
         .map_err(|e| format!("{e:#}"))?;
@@ -212,20 +280,21 @@ mod tests {
         let sub = child.join("深層");
         std::fs::create_dir_all(&sub)?;
         let policy = FolderPolicy::open(tmp.path());
-        assert!(!policy.writable(&sub));
-        policy.set(&base, Some(Mode::Full))?;
+        assert_eq!(policy.mode(&sub), Mode::Browse);
+        policy.configure(&base, Some(Mode::Full), true)?;
         assert!(policy.managed(&sub));
-        assert!(!policy.writable(&tmp.path().join("Books2")));
+        assert_eq!(policy.mode(&tmp.path().join("Books2")), Mode::Browse);
         assert!(!policy.writable(&child.join("../escape")));
-        policy.set(&child, Some(Mode::Browse))?;
-        assert!(!policy.writable(&sub));
-        policy.set(&sub, Some(Mode::Tags))?;
+        policy.set(&child, Some(Mode::Tags))?;
+        assert_eq!(policy.mode(&sub), Mode::Full);
+        let new = child.join("new");
+        std::fs::create_dir(&new)?;
+        assert_eq!(policy.mode(&new), Mode::Tags);
+        policy.set(&child, Some(Mode::Thumbs))?;
         let reloaded = FolderPolicy::open(tmp.path());
-        assert!(reloaded.writable(&sub) && !reloaded.managed(&sub));
-        reloaded.set(&sub, None)?;
-        assert!(!reloaded.writable(&sub));
-        reloaded.set(&child, None)?;
-        assert!(reloaded.managed(&sub));
+        assert!(reloaded.managed(&child));
+        assert_eq!(reloaded.mode(&new), Mode::Tags);
+        assert_eq!(reloaded.mode(&sub), Mode::Full);
         for p in [base, child, sub] {
             assert!(!p.join(".ctp").exists());
         }

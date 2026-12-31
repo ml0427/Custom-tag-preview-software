@@ -3,9 +3,12 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { Tag } from '../api';
 import { tagMenuData, applyTags } from '../tagGroups';
-import { folderMode, listFolderModes, modeNames, setFolderMode, type EffectiveMode, type Mode } from '../folderPolicy';
-import { parentOf } from '../utils/explorer';
-import { pathKey } from '../utils/pathKey';
+import {folderMode,hasTags,hasThumbs,modeFor,setFolderMode,canReadPath} from '../folderPolicy'
+import {pathKey} from '../utils/pathKey'
+import {parentOf} from '../utils/explorer'
+import {pinned} from './useExplorer'
+import {choose,layout,options,shellOptions,type Kind} from '../menu'
+import {manualPaths} from '../components/scanPlan'
 import { useToast } from './useToast';
 
 type MenuItem = { label: string; action?: string; children?: MenuItem[] };
@@ -37,10 +40,20 @@ export async function control(command: string, applyAll = false) {
   if (job.id) await invoke('transfer_control', { jobId: job.id, command, applyAll }).catch(reportError);
 }
 function report(result: Report) {
-  if (result.cancelled || result.pending.length || result.failed.length || result.skipped.length) {
+  if (result.failed.length) {
     job.report = result;
     job.background = false;
-  } else show('已完成 ' + result.completed.length + ' 個項目', 'success');
+    return;
+  }
+  if (result.cancelled) return;
+  if (result.skipped.length || result.pending.length) {
+    const counts = ['完成 ' + result.completed.length + ' 項'];
+    if (result.skipped.length) counts.push('略過 ' + result.skipped.length + ' 項');
+    if (result.pending.length) counts.push('未處理 ' + result.pending.length + ' 項');
+    show(counts.join('，'));
+    return;
+  }
+  show('已完成 ' + result.completed.length + ' 個項目', 'success');
 }
 
 async function transfer(paths: string[], destination: string, action: string, conflict: 'ask' | 'keepBoth' = 'ask') {
@@ -117,114 +130,42 @@ export function tagEntries({ groups, tags, frequent }: Awaited<ReturnType<typeof
   ];
 }
 
-const modes: Mode[] = ['browse', 'tags', 'full'];
-
-function managementEntry(policy: EffectiveMode): MenuItem {
-  const children: MenuItem[] = modes.map(mode => ({
-    label: (policy.mode === mode ? '✓ ' : '') + modeNames[mode],
-    action: 'mode:' + mode,
-  }));
-  if (policy.explicit) children.push({ label: '' }, { label: '改回繼承／預設', action: 'mode:inherit' });
-  return { label: '資料夾管理 · ' + modeNames[policy.mode], children };
-}
-
-// Global tag searches can select many folders at once. Read the settings once
-// rather than issuing an IPC request per item. The backend enforces writes.
-async function batchCanEdit(paths: string[]) {
-  const settings = new Map((await listFolderModes()).map(entry => [pathKey(entry.path), entry.mode]));
-  return paths.every(path => {
-    for (let current: string | null = path; current; current = parentOf(current)) {
-      const mode = settings.get(pathKey(current));
-      if (mode) return mode !== 'browse';
-    }
-    return false;
-  });
-}
-
-async function changeMode(folder: string, policy: EffectiveMode, action: string) {
-  const chosen = modes.find(mode => action === 'mode:' + mode);
-  const remove = action === 'mode:inherit' && policy.explicit;
-  if (!chosen && !remove) return;
-  await setFolderMode(folder, chosen ?? null);
-  show(chosen ? '已將「' + folder + '」設為' + modeNames[chosen] : '已移除「' + folder + '」的設定，改回繼承或預設模式。', 'success');
-}
-
-export async function contextMenu(paths: string[], dir: string | null, isDir = false): Promise<string> {
-  const children: MenuItem[] = [];
-  const singleFolder = paths.length === 1 && isDir;
-  const folder = singleFolder ? paths[0] : !paths.length ? dir : null;
-  let policy: EffectiveMode | undefined;
-  let canEdit = false;
-  let policyError = false;
-  try {
-    if (paths.length > 1) canEdit = await batchCanEdit(paths);
-    else {
-      const location = folder ?? parentOf(paths[0]);
-      if (location) {
-        policy = await folderMode(location);
-        canEdit = policy.mode === 'tags' || policy.mode === 'full';
-      }
-    }
-  } catch (error) {
-    policyError = true;
-    reportError('無法確認資料夾管理模式：' + String(error));
-  }
-
-  if (singleFolder) children.push(
-    {label:'在新分頁開啟',action:'openTab'}, {label:'在新視窗開啟',action:'openWindow'},
-    {label:'切換快速存取釘選',action:'pin'}, {label:''},
-  );
-  if (folder && policy) children.push(managementEntry(policy));
-  if (paths.length === 1 && !isDir && /\.(cbz|zip)$/i.test(paths[0])) children.push({label:'漫畫閱讀器',action:'read'});
-  if (paths.length && canEdit) {
-    try {
-      const data = await tagMenuData();
-      children.push({label:'貼上標籤', children:tagEntries(data)});
-    } catch (error) { reportError('無法讀取標籤清單：' + String(error)); }
-    children.push({label:'編輯標籤與備註…',action:'editTags'}, {label:'清除所有標籤…',action:'clearTags'});
-  } else if (paths.length && !folder) {
-    children.push({
-      label: policyError ? '無法確認資料夾管理模式' : paths.length > 1 ? '選取範圍包含純瀏覽位置' : '純瀏覽 · 如何啟用貼標？',
-      action: 'modeHelp',
-    });
-  }
-  if (paths.length === 1 && policy?.mode === 'full') children.push({label:'套用標籤規則…',action:'applyRules'});
-  if (folder) {
-    if (policy?.mode === 'full') children.push({label:'資料夾規則…',action:'rules'});
-    children.push({label:'重建標籤索引…',action:'rebuild'});
-  }
-  if (!paths.length && dir) children.push({label:'新增資料夾…',action:'newFolder'}, {label:'貼上',action:'paste'});
-
-  let action: string;
-  try {
-    action = await invoke<string>('native_menu', { paths, dir, items: [{label:'檔案支配者',children}], custom:false });
-  } catch (e) {
-    reportError(e);
-    // The legacy menu exposes all write actions and cannot represent read-only locations.
-    return policy?.mode === 'full' ? 'fallback' : '';
-  }
-  if (!action) return '';
-  try {
-    if (action.startsWith('mode:')) {
-      if (folder && policy) await changeMode(folder,policy,action);
-      return '';
-    }
-    if (action === 'modeHelp') {
-      show('請開啟要貼標的資料夾，在左側「目錄」的「資料夾管理」選擇「僅儲存標籤」或「完整管理」。也可以在資料夾上按右鍵設定。', 'info', 6000);
-      return '';
-    }
-    if (!canEdit && (action.startsWith('tag:') || ['newTag','findTags','editTags','clearTags'].includes(action))) return '';
-    if (policy?.mode !== 'full' && ['rules','applyRules'].includes(action)) return '';
-    if (action.startsWith('tag:')) await applyTags(paths, [Number(action.slice(4))]);
-    else if (action === 'newTag') request.value = {kind:'tag',paths};
-    else if (action === 'findTags') request.value = {kind:'search',paths,tags:(await tagMenuData()).tags};
-    else if (action === 'clearTags') {
-      if (await confirm('清除這 ' + paths.length + ' 個項目的所有標籤？')) await applyTags(paths, [], 'clear');
-    } else if (['cut','copy','paste','pasteLink','copyPath','trash','undo','redo','newFolder','shortcut'].includes(action)) {
-      await fileAction(action, paths, isDir && paths.length === 1 && action.startsWith('paste') ? paths[0] : dir);
-    } else return action;
-    return '';
-  } catch (e) { reportError(e); return ''; }
+let menuRequest=0
+export async function contextMenu(paths:string[],dir:string|null,isDir=false,event?:MouseEvent,showTags?:boolean):Promise<string>{
+ const turn=++menuRequest
+ const kind:Kind=!paths.length?'blank':paths.length>1?'multiple':isDir?'folder':'file'
+ const folder=kind==='folder'?paths[0]:kind==='blank'?dir:null
+ const native={paths,dir,items:[],custom:false}
+ try{
+   const [mode,read,shell]=await Promise.all([
+     folder?folderMode(folder).then(r=>r.mode).catch(()=>undefined):undefined,
+     kind==='folder'?canReadPath(paths[0]):kind==='file'&&/\.(zip|cbz)$/i.test(paths[0]),
+     shellOptions(paths,dir).catch(()=>[])
+   ])
+   if(turn!==menuRequest)return ''
+   const items=options(layout(kind),shell,mode,showTags??(mode?hasTags(mode):false),read,!!folder&&pinned(folder))
+   const choice=await choose(items.length?items:[{id:'native',label:'顯示更多選項'}],event)
+   if(!choice)return ''
+   let action=choice.id
+   if(choice.native||action==='native'){
+     const n=choice.native
+     action=await invoke<string>('native_menu',{...native,selected:n?[n.label,n.verb,n.submenu]:null})
+   }
+   if(!action)return ''
+   if(action==='parse'){manualPaths.value=[...paths];return ''}
+   if(folder && ['toggleTags','toggleThumbs','batchFeatures'].includes(action)){
+     const batch=action==='batchFeatures'
+     if(batch&&!await confirm('套用至所有子資料夾？已有的功能開關也會更新。'))return ''
+     const current=(await folderMode(folder)).mode
+     await setFolderMode(folder,modeFor(hasTags(current)!==(action==='toggleTags'),hasThumbs(current)!==(action==='toggleThumbs')),batch)
+     return ''
+   }
+   if(['cut','copy','paste','pasteLink','copyPath','trash','undo','redo','newFolder','shortcut','properties'].includes(action)){
+     await fileAction(action,paths,folder&&action.startsWith('paste')?folder:dir)
+     return ''
+   }
+   return action
+ }catch(e){reportError(e);return ''}
 }
 
 const mime = 'application/x-ctp-files';

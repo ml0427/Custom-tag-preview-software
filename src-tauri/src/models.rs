@@ -13,7 +13,6 @@ pub struct Item {
     pub file_modified_at: Option<i64>, // Unix timestamp (seconds)
     pub cover_cache_path: Option<String>,
     pub fingerprint: Option<String>,
-    pub note: Option<String>,
     pub category: Option<String>,
     pub exists_on_disk: bool,
     pub missing_since: Option<String>,
@@ -109,7 +108,7 @@ pub struct ItemTypeInput {
     pub tag_rules: Vec<TagRuleInput>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Default, Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderRulePreset {
     pub folder_item_id: i64,
@@ -120,4 +119,12 @@ pub struct FolderRulePreset {
     pub apply_to_subfolders: bool,
     pub apply_to_files: bool,
     pub file_extensions: Vec<String>,
+    #[serde(default)]
+    pub additional: Vec<FolderRulePreset>,
+    #[serde(default)]
+    pub folders: bool,
+    #[serde(default)]
+    pub independent: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub known_children: std::collections::BTreeSet<String>,
 }

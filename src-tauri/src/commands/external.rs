@@ -48,7 +48,7 @@ pub(super) fn hash(p: &Path) -> Option<String> {
 
 // Hash outside the library lock. Recheck the file and the current record before saving.
 pub(crate) fn fingerprint_dir(store: &Store, dir: &Path) -> Result<()> {
-    if !store.settled()?.policy.managed(dir) {
+    if !store.settled()?.policy.writable(dir) {
         return Ok(());
     }
     let entries = read_folder(dir)?.files;
@@ -69,8 +69,8 @@ pub(crate) fn fingerprint_dir(store: &Store, dir: &Path) -> Result<()> {
         return Ok(());
     }
     let mut lib = store.settled()?;
-    // The mode can change while the queue hashes a large file.
-    if !lib.policy.managed(dir) {
+    // Recheck write access after the queue hashes a large file.
+    if !lib.policy.writable(dir) {
         return Ok(());
     }
     let mut m = lib.read(dir)?;
@@ -321,6 +321,10 @@ fn confirm_checked(lib: &mut Library, id: i64, target: &Path, checked: CheckedFi
     );
     e.fingerprint = fp;
     e.stamp(&meta);
+    let (labels, hits) = super::destination_tags(lib, target)?;
+    e.tags.extend(labels);
+    e.tags.sort();
+    e.tags.dedup();
     let was_evaluated = source.evaluated.remove(&old_name);
     let evaluate = was_evaluated || super::folder_rule_presets::effective(lib, new_dir)?.is_some();
     let place = |m: &mut Metadata| -> Result<()> {
@@ -348,6 +352,7 @@ fn confirm_checked(lib: &mut Library, id: i64, target: &Path, checked: CheckedFi
         lib.commit(dir, source)
             .context("目的地已儲存，原紀錄未能清理")?;
     }
+    super::assign_groups(lib, hits)?;
     relocate_history(lib, &old, target)?;
     Ok(())
 }
@@ -421,7 +426,7 @@ mod policy_tests {
     use crate::policy::Mode;
 
     #[test]
-    fn fingerprint_and_confirm_recheck_mode_without_losing_source() -> Result<()> {
+    fn matching_tagged_files_is_independent_of_display_switches() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let store = Store::open(tmp.path().join("app"))?;
         let old_dir = tmp.path().join("old");
@@ -437,9 +442,11 @@ mod policy_tests {
         e.stamp(&fs::metadata(&old)?);
         let doc = ensure_ctp(&old_dir)?.join("metadata.json");
         atomic_json(&doc, &m)?;
-        let before = fs::read(&doc)?;
         fingerprint_dir(&store, &old_dir)?;
-        assert_eq!(fs::read(&doc)?, before);
+        let before = fs::read(&doc)?;
+        let m = read_folder(&old_dir)?;
+        assert_eq!(m.files["First.zip"].fingerprint, hash(&old));
+        assert_eq!(m.files["First.zip"].tags, vec!["keep"]);
         store.lock()?.policy.set(&old_dir, Some(Mode::Tags))?;
         fingerprint_dir(&store, &old_dir)?;
         assert_eq!(fs::read(&doc)?, before);
@@ -447,20 +454,9 @@ mod policy_tests {
         lib.ingest(&old_dir, &m)?;
         let id = lib.register(&old);
         fs::rename(&old, &new)?;
-        // Destination browse-only: no new file and no source cleanup.
-        assert!(confirm(&mut lib, id, &new).is_err());
-        assert!(!new_dir.join(".ctp").exists());
-        assert_eq!(fs::read(&doc)?, before);
-        lib.policy.set(&new_dir, Some(Mode::Full))?;
         let checked = CheckedFile::read(&new)?;
         lib.policy.set(&old_dir, Some(Mode::Browse))?;
-        assert!(confirm_checked(&mut lib, id, &new, checked).is_err());
-        assert!(forget(&mut lib, &old).is_err());
-        assert_eq!(fs::read(&doc)?, before);
-        assert!(!new_dir.join(".ctp").exists());
-        assert!(lib.rows.contains_key(&key(&old)));
-        lib.policy.set(&old_dir, Some(Mode::Tags))?;
-        confirm(&mut lib, id, &new)?;
+        confirm_checked(&mut lib, id, &new, checked)?;
         assert_eq!(lib.read(&new_dir)?.files["Second.zip"].tags, vec!["keep"]);
         assert!(lib.read(&old_dir)?.files.is_empty());
         Ok(())

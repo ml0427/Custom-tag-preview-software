@@ -2,7 +2,7 @@ import { createSSRApp } from 'vue';
 import { renderToString } from '@vue/server-renderer';
 import { invoke } from '@tauri-apps/api/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { folderMode, listFolderModes, modeNames, setFolderMode } from '../folderPolicy';
+import { folderMode, listFolderModes, modeFor, hasTags,hasThumbs, setFolderMode } from '../folderPolicy';
 import FolderManagement from './FolderManagement.vue';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
@@ -22,26 +22,24 @@ describe('資料夾管理', () => {
     expect(html).not.toMatch(/<dialog[^>]* open/);
     expect(html).not.toContain('type="text"');
     expect(html).not.toContain('選擇資料夾');
-    expect(html).toContain('已個別設定的資料夾');
-    for (const title of Object.values(modeNames)) expect(html).toContain(title);
-    expect(html).toMatch(/<input(?=[^>]*checked)(?=[^>]*value="browse")[^>]*>/);
-    expect(html).toContain('不新增或修改 .ctp');
-    expect(html).toContain('不自動套用規則');
-    expect(html).toContain('縮圖快取');
-    expect(html).toContain('type="submit" disabled');
-    expect(call).not.toHaveBeenCalled();
-  });
-
-  it('shows only existing overrides on Home with no folder or write request', async () => {
-    const html = await renderToString(createSSRApp(FolderManagement, { selectedPath: null }));
-    expect(html).toContain('設定清單');
-    expect(html).toContain('已個別設定的資料夾');
-    expect(html).toMatch(/<details[^>]* open/);
-    expect(html).not.toContain('<form');
-    expect(html).not.toContain('<input');
-    expect(call).not.toHaveBeenCalled();
-  });
-
+    expect(html).toContain('啟用功能管理');
+    expect(call).not.toHaveBeenCalled()
+  })
+  it('requires a folder to change display switches',async()=>{
+    const html=await renderToString(createSSRApp(FolderManagement,{selectedPath:null}))
+    expect(html).toContain('disabled')
+    expect(call).not.toHaveBeenCalled()
+  })
+  it('round-trips all four independent display choices',()=>{
+    for(const tags of [true,false])for(const thumbs of [true,false]){
+      expect(hasTags(modeFor(tags,thumbs))).toBe(tags)
+      expect(hasThumbs(modeFor(tags,thumbs))).toBe(thumbs)
+    }
+  })
+  it('only applies recursively when explicitly requested',async()=>{
+    await setFolderMode(parent,'thumbs',true)
+    expect(call).toHaveBeenCalledWith('set_folder_mode',{path:parent,mode:'thumbs',recursive:true})
+  })
   it('distinguishes explicit browsing from inherited full management and the default mode', async () => {
     for (const response of [
       { mode: 'browse', source: null, explicit: false },
@@ -60,10 +58,10 @@ describe('資料夾管理', () => {
     await expect(listFolderModes()).resolves.toEqual(original);
     expect(call).toHaveBeenLastCalledWith('list_folder_modes');
     for (const mode of ['tags','browse','full',null] as const) {
-      const response = mode ? [...original,{ path: child, mode }] : original;
+      const response = mode ? [...original,{ path: child, mode, recursive:false }] : original;
       call.mockResolvedValueOnce(response);
       await expect(setFolderMode(child,mode)).resolves.toEqual(response);
-      expect(call).toHaveBeenLastCalledWith('set_folder_mode', { path: child, mode });
+      expect(call).toHaveBeenLastCalledWith('set_folder_mode', { path: child, mode, recursive:false });
     }
   });
 

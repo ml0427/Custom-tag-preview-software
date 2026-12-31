@@ -14,7 +14,7 @@ mod storage;
 mod thumbnail_cache;
 mod zip_utils;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tauri_plugin_log::{Target, TargetKind};
 
 fn main() {
@@ -27,10 +27,17 @@ fn main() {
                 }
             });
         }))
-        .on_window_event(|window, event| {
-            if matches!(event, tauri::WindowEvent::Destroyed) {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. }
+                if platform::explorer(window.label()) && commands::file_operation_running() =>
+            {
+                api.prevent_close();
+                let _ = window.emit_to(window.label(), "file-operation-close-blocked", ());
+            }
+            tauri::WindowEvent::Destroyed => {
                 platform::release(window.app_handle(), window.label());
             }
+            _ => {}
         })
         .plugin(
             tauri_plugin_log::Builder::new()
@@ -160,6 +167,7 @@ fn main() {
             commands::tag_item,
             commands::untag_item,
             commands::rename_item,
+            commands::readable_path,
             commands::get_item_images,
             commands::get_item_image_base64,
             commands::get_archive_images_by_path,
@@ -187,7 +195,6 @@ fn main() {
             commands::preview_folder_rules,
             commands::apply_folder_rules,
             commands::set_item_category,
-            commands::set_item_note,
             commands::trash_item,
             commands::get_item_types,
             commands::create_item_type,

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { folderMode, setFolderMode, listFolderModes } from '../folderPolicy';
-import { applyTags } from '../tagGroups';
+import { popup, options, initial, type Option } from '../menu';
 import { contextMenu, dragAction, fileAction, fileDropPaths, job, tagEntries } from './useFileOperations';
 
 const toast = vi.hoisted(() => vi.fn());
@@ -27,10 +27,10 @@ beforeEach(() => {
 
 describe('檔案操作入口', () => {
   it('Windows 的剪下命令只寫入一次，取消選單不改檔', async () => {
-    call.mockResolvedValueOnce('cut').mockResolvedValueOnce(undefined).mockResolvedValueOnce('');
+    call.mockResolvedValue('[]');
     const paths = ['C:/a.txt','D:/b.txt'];
-    expect(await contextMenu(paths, null)).toBe('');
-    expect(await contextMenu(paths, null)).toBe('');
+    await pick(contextMenu(paths,null),{id:'cut',label:'剪下'});
+    await pick(contextMenu(paths,null));
     expect(call.mock.calls.map(args => args[0])).toEqual(['native_menu','write_clipboard','native_menu']);
     expect(call.mock.calls[1]?.[1]).toEqual({ paths, action:'cut' });
   });
@@ -43,6 +43,29 @@ describe('檔案操作入口', () => {
     expect(call.mock.calls.map(args => args[0])).toEqual(['read_clipboard','transfer_files']);
     expect(call.mock.calls[1]?.[1]).toMatchObject({ paths, destination:'D:/', action:'move', conflict:'ask' });
     expect(job.id).toBe('');
+  });
+  it('取消傳輸直接關閉，不再顯示未處理清單', async () => {
+    const paths = ['C:/a.png'];
+    call.mockResolvedValueOnce({ paths, cut:false }).mockResolvedValueOnce({
+      completed: [], cancelled:true, skipped:[], pending:paths, failed:[],
+    });
+    await fileAction('paste', [], 'D:/');
+    expect(job.id).toBe('');
+    expect(job.progress).toBeNull();
+    expect(job.report).toBeNull();
+    expect(toast).not.toHaveBeenCalled();
+  });
+  it.each([
+    { skipped:['C:/a.png'], pending:[], failed:[], cancelled:false },
+    { skipped:[], pending:['C:/a.png'], failed:[], cancelled:false },
+    { skipped:[], pending:[], failed:[{ path:'C:/a.png', error:'讀取失敗' }], cancelled:false },
+    { skipped:[], pending:['C:/b.png'], failed:[{ path:'C:/a.png', error:'讀取失敗' }], cancelled:true },
+  ])('只在有失敗項目時顯示結果 $cancelled $failed', async result => {
+    const report = { completed:[], ...result };
+    call.mockResolvedValueOnce({ paths:['C:/a.png'], cut:false }).mockResolvedValueOnce(report);
+    await fileAction('paste', [], 'D:/');
+    expect(job.report).toEqual(result.failed.length ? report : null);
+    job.report = null;
   });
   it('拖放修飾鍵對應預設、複製、搬移、捷徑', () => {
     const plain = {ctrlKey:false,shiftKey:false,altKey:false};
@@ -89,94 +112,51 @@ describe('檔案拖放目的地', () => {
   });
 });
 
-describe('右鍵資料夾管理', () => {
-  type Entry = { label: string; action?: string; children?: Entry[] };
-  function entries() {
-    const native = call.mock.calls.find(([name]) => name === 'native_menu');
-    const args = native?.[1] as { items: Entry[]; custom: boolean };
-    expect(args.custom).toBe(false);
-    expect(args.items[0].label).toBe('檔案支配者');
-    return args.items[0].children!;
-  }
-  const path = 'D:\\書籍';
-  const child = path + '\\相簿';
 
-  it('空白處顯示三種模式，未明確設定時不顯示移除，保留索引重建', async () => {
-    call.mockResolvedValueOnce('mode:tags');
-    await expect(contextMenu([],path)).resolves.toBe('');
-    expect(folderMode).toHaveBeenCalledWith(path);
-    const menu = entries();
-    expect(menu[0].label).toBe('資料夾管理 · 純瀏覽');
-    expect(menu[0].children?.map(entry => entry.action)).toEqual(['mode:browse','mode:tags','mode:full']);
-    expect(menu.map(entry => entry.action)).toContain('rebuild');
-    expect(menu.map(entry => entry.action)).not.toContain('rules');
-    expect(setFolderMode).toHaveBeenCalledWith(path,'tags');
-  });
-
-  it('單一資料夾以本身為準，明確設定可改回繼承', async () => {
-    vi.mocked(folderMode).mockResolvedValueOnce({ mode:'full', explicit:true, source:child });
-    call.mockResolvedValueOnce('mode:inherit');
-    await contextMenu([child],path,true);
-    expect(folderMode).toHaveBeenCalledWith(child);
-    const menu = entries();
-    const management = menu.find(entry => entry.label === '資料夾管理 · 完整管理');
-    expect(management?.children?.at(-1)?.action).toBe('mode:inherit');
-    expect(menu.map(entry => entry.action)).toEqual(expect.arrayContaining(['rules','applyRules','editTags','rebuild']));
-    expect(setFolderMode).toHaveBeenCalledWith(child,null);
-  });
-
-  it('純瀏覽提示指向左側目錄與資料夾右鍵選單', async () => {
-    call.mockResolvedValueOnce('modeHelp');
-    await contextMenu([child + '\\book.zip'], path);
-    expect(toast).toHaveBeenCalledWith(expect.stringMatching(/左側「目錄」.*「資料夾管理」.*右鍵/), 'info', 6000);
-    expect(setFolderMode).not.toHaveBeenCalled();
-  });
-
-  it('檔案只查父層，純瀏覽不提供寫入或規則選項，保留閱讀器', async () => {
-    call.mockResolvedValueOnce('tag:123');
-    await contextMenu([child + '\\book.zip'],path);
-    expect(folderMode).toHaveBeenCalledWith(child);
-    const menu = entries();
-    expect(menu.map(entry => entry.action)).toEqual(['read','modeHelp']);
-    expect(applyTags).not.toHaveBeenCalled();
-    expect(setFolderMode).not.toHaveBeenCalled();
-  });
-
-  it('僅儲存標籤允許直接貼標，不提供自動管理規則', async () => {
-    vi.mocked(folderMode).mockResolvedValueOnce({ mode:'tags', source:path, explicit:false });
-    call.mockResolvedValueOnce('tag:23');
-    await contextMenu([child],path,true);
-    expect(entries().map(entry => entry.label)).toContain('貼上標籤');
-    expect(entries().some(entry => ['rules','applyRules'].includes(entry.action ?? ''))).toBe(false);
-    expect(applyTags).toHaveBeenCalledWith([child],[23]);
-  });
-
-  it('多選以最近一層設定為準，遇到純瀏覽時不執行局部貼標', async () => {
-    vi.mocked(listFolderModes).mockResolvedValue([{path, mode:'full'}, {path:child, mode:'browse'}]);
-    const paths = [path + '\\file.txt', 'd:/書籍/相簿/作品.pdf'];
-    call.mockResolvedValueOnce('tag:42');
-    await contextMenu(paths,null);
-    expect(entries().map(entry => entry.action)).toEqual(['modeHelp']);
-    expect(applyTags).not.toHaveBeenCalled();
-    expect(listFolderModes).toHaveBeenCalledTimes(1);
-    expect(folderMode).not.toHaveBeenCalled();
-  });
-
-  it('純瀏覽的原生選單啟動失敗時不顯示含寫入選項的舊選單', async () => {
-    call.mockRejectedValueOnce(new Error('無法開啟原生選單'));
-    await expect(contextMenu([child],path,true)).resolves.toBe('');
-    expect(toast).toHaveBeenCalledWith(expect.stringContaining('無法開啟原生選單'),'error',6500);
-  });
-
-  it('模式查詢失敗仍可操作 Windows 選單，拒絕儲存時不重新開啟舊選單', async () => {
-    vi.mocked(folderMode).mockRejectedValueOnce(new Error('查詢失敗'));
-    call.mockResolvedValueOnce('copy').mockResolvedValueOnce(undefined);
-    await expect(contextMenu([child],path,true)).resolves.toBe('');
-    expect(call).toHaveBeenCalledWith('write_clipboard',{ paths:[child],action:'copy' });
-    expect(toast).toHaveBeenCalledWith(expect.stringContaining('查詢失敗'),'error',6500);
-    vi.mocked(setFolderMode).mockRejectedValueOnce(new Error('儲存失敗'));
-    call.mockResolvedValueOnce('mode:full');
-    await expect(contextMenu([],path)).resolves.toBe('');
-    expect(toast).toHaveBeenCalledWith(expect.stringContaining('儲存失敗'),'error',6500);
-  });
-});
+async function pick(pending:Promise<string>,item?:Option){
+ await vi.waitFor(()=>expect(popup.value).toBeDefined())
+ popup.value?.finish(item)
+ return pending
+}
+describe('自訂右鍵選單',()=>{
+ const path='D:/books'
+ const ids=(mode:'browse'|'thumbs'|'tags'|'full',show:boolean,reader:boolean)=>options(initial('folder'),[],mode,show,reader,false).map(o=>o.id)
+ it('隱藏標籤仍可調整規則及功能開關',()=>{
+   expect(ids('browse',false,false)).toEqual(expect.arrayContaining(['rules','features','native']))
+   expect(ids('thumbs',false,false)).not.toContain('quickTags')
+   expect(ids('tags',true,true)).toContain('parse')
+ })
+ it('書本命令只在可閱讀的單一項目出現',()=>{
+   expect(ids('full',true,true).slice(0,2)).toEqual(['open','read'])
+   expect(ids('full',true,false)).not.toContain('read')
+   expect(options(initial('multiple'),[],'tags',true,true,false).some(i=>i.id==='read')).toBe(false)
+ })
+ it('切換縮圖保留標籤設定',async()=>{
+  vi.mocked(folderMode).mockResolvedValue({mode:'tags',source:null,explicit:false})
+  call.mockResolvedValue('[]')
+  await pick(contextMenu([],path),{id:'toggleThumbs',label:'縮圖'})
+  expect(setFolderMode).toHaveBeenCalledWith(path,'full',false)
+ })
+ it('Windows 子選單依目前可用名稱比對',()=>{
+   const native={label:'7-Zip',submenu:true,verb:''}
+   const menu=options(initial('file'),[native],undefined,true,true,false)
+   expect(menu.find(i=>i.id==='zip')?.native).toEqual(native)
+   expect(menu.some(i=>i.id==='lock')).toBe(false)
+ })
+ it('找不到的 Windows 功能會消失，不留下空選單及多餘分隔線',()=>{
+   expect(options([{id:'-'},{id:'group',children:[{id:'zip'}]},{id:'copy'},{id:'-'}],[],undefined,false,false,false).map(i=>i.id)).toEqual(['copy'])
+ })
+ it('原生查詢失敗仍有自訂功能',async()=>{
+  call.mockRejectedValueOnce(new Error('unavailable'))
+  expect(await pick(contextMenu([],path),{id:'rules',label:'規則'})).toBe('rules')
+ })
+ it('保留完整 Windows 選單並路由標準命令',async()=>{
+   call.mockResolvedValueOnce('[]').mockResolvedValueOnce('rename')
+   expect(await pick(contextMenu([path],null),{id:'native',label:'更多'})).toBe('rename')
+ })
+ it('設定儲存失敗不回退到其他選單',async()=>{
+   call.mockResolvedValue('[]');vi.mocked(setFolderMode).mockRejectedValueOnce(new Error('儲存失敗'))
+   expect(await pick(contextMenu([],path),{id:'toggleTags',label:'標籤'})).toBe('')
+   expect(toast).toHaveBeenCalledWith(expect.stringContaining('儲存失敗'),'error',6500)
+ })
+})

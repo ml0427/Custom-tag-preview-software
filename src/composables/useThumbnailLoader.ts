@@ -71,7 +71,7 @@ export function useThumbnailLoader() {
   const loadThumbUrl = async (item: FileItem, itemByPath: Map<string, Item>, size?: number, search = false) => {
     if (search || item.settling) return '';
     const record = getDbItem(item, itemByPath);
-    const useNative = !record?.coverCachePath && (record?.managed === false || (!record && !!size));
+    const useNative = record?.managed === false || (!record && !!size);
     const cached = useNative ? '' : await cachedThumb(item, itemByPath).catch(() => '');
     if (cached || !size) return cached;
     const url = await nativeImage(item.path,size,false).catch(() => '');
@@ -81,7 +81,7 @@ export function useThumbnailLoader() {
   const loadThumbFallbackUrl = async (item: FileItem, itemByPath: Map<string, Item>): Promise<string> => {
     if (item.isDir) return '';
     const dbItem = getDbItem(item, itemByPath);
-    if (dbItem?.managed === false && !dbItem.coverCachePath) {
+    if (dbItem?.managed === false) {
       return nativeImage(item.path, 48, true).catch(() => '');
     }
     if (dbItem?.id) {

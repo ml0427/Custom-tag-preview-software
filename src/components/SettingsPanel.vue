@@ -5,6 +5,7 @@ import { api } from '../api'
 import { useAppUpdater } from '../composables/useAppUpdater'
 import { preferences } from '../composables/useExplorer'
 import { useToast } from '../composables/useToast'
+import ContextMenuSettings from './ContextMenuSettings.vue'
 import SettingsIcon from './SettingsIcon.vue'
 import SettingsSwitch from './SettingsSwitch.vue'
 
@@ -155,6 +156,7 @@ async function logAction(action: 'open' | 'clear') {
         </div>
       </section>
 
+      <ContextMenuSettings/>
       <section aria-labelledby="updates-heading">
         <h2 id="updates-heading">程式更新</h2>
         <div class="row wide">

@@ -10,6 +10,7 @@ import { hasLegacyPreferences, migrateTagPreferences } from './utils/tagPreferen
 import { useToast } from './composables/useToast'
 import { useThemeStore } from './stores/themeStore'
 import { useFontSizeStore } from './stores/fontSizeStore'
+import { installTextCopy } from './utils/textCopy'
 
 const settingsOnly = isTauri() && getCurrentWindow().label === 'settings'
 const app = createApp(settingsOnly ? SettingsWindow : App)
@@ -17,6 +18,7 @@ app.use(createPinia())
 
 useThemeStore().init()
 useFontSizeStore().init()
+installTextCopy()
 
 async function start() {
   try {

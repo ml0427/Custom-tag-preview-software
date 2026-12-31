@@ -536,12 +536,71 @@ unsafe fn verb_for(shell: &IContextMenu, offset: u32) -> String {
     String::new()
 }
 
+// Persist identities, never offsets: Windows changes command numbers each time.
+#[derive(serde::Serialize)]
+struct ShellEntry {
+    label: String,
+    verb: String,
+    submenu: bool,
+    #[serde(skip)]
+    index: i32,
+    #[serde(skip)]
+    command: u32,
+}
+unsafe fn entries(menu: HMENU, shell: &IContextMenu) -> Vec<ShellEntry> {
+    // Some providers fill placeholders only when the top-level menu opens.
+    if let Ok(handler) = shell.cast::<IContextMenu2>() {
+        let _ = handler.HandleMenuMsg(WM_INITMENUPOPUP, WPARAM(menu.0 as usize), LPARAM(0));
+    }
+    let mut entries = Vec::new();
+    for i in 0..GetMenuItemCount(Some(menu)) {
+        let state = GetMenuState(menu, i as u32, MF_BYPOSITION);
+        let mut text = [0u16; 512];
+        let len = GetMenuStringW(menu, i as u32, Some(&mut text), MF_BYPOSITION);
+        if len <= 0 || len >= 511 || state & (MF_DISABLED.0 | MF_GRAYED.0) != 0 {
+            continue;
+        }
+        let label = String::from_utf16_lossy(&text[..len as usize])
+            .split('\t')
+            .next()
+            .unwrap_or("")
+            .replace('&', "")
+            .trim()
+            .to_string();
+        if label.is_empty() {
+            continue;
+        }
+        let command = GetMenuItemID(menu, i);
+        let submenu = !GetSubMenu(menu, i).is_invalid();
+        let verb = if submenu {
+            String::new()
+        } else if (1..FIRST_APP as u32).contains(&command) {
+            verb_for(shell, command - 1)
+        } else {
+            continue;
+        };
+        if route(&verb).is_some() || verb.eq_ignore_ascii_case("properties") {
+            continue;
+        }
+        entries.push(ShellEntry {
+            label,
+            verb,
+            submenu,
+            index: i,
+            command,
+        });
+    }
+    entries
+}
+
 unsafe fn show_menu(
     hwnd: HWND,
     paths: &[String],
     dir: Option<&str>,
     items: &[MenuItem],
     custom: bool,
+    selected: Option<(String, String, bool)>,
+    list: Option<bool>,
 ) -> Response<String> {
     let _apartment = Apartment::enter()?;
     let shell = if custom {
@@ -560,7 +619,31 @@ unsafe fn show_menu(
         )
         .ok()
         .map_err(error)?;
-        AppendMenuW(menu.0, MF_SEPARATOR, 0, None).map_err(error)?;
+        if list == Some(true) {
+            return serde_json::to_string(&entries(menu.0, s)).map_err(error);
+        }
+        if !items.is_empty() {
+            AppendMenuW(menu.0, MF_SEPARATOR, 0, None).map_err(error)?;
+        }
+    }
+    let mut popup = menu.0;
+    let mut direct = None;
+    if let (Some((label, verb, submenu)), Some(s)) = (selected, shell.as_ref()) {
+        let choices = entries(menu.0, s);
+        let mut matching = choices
+            .iter()
+            .filter(|e| e.label == label && e.verb == verb && e.submenu == submenu);
+        let item = matching
+            .next()
+            .ok_or("此 Windows 功能已不可用，請開啟完整選單")?;
+        if matching.next().is_some() {
+            return Err("找到同名功能，請從 Windows 原生選單選取".into());
+        }
+        if submenu {
+            popup = GetSubMenu(menu.0, item.index);
+        } else {
+            direct = Some(item.command as usize);
+        }
     }
     let mut commands = Vec::new();
     append_items(menu.0, items, &mut commands)?;
@@ -573,15 +656,19 @@ unsafe fn show_menu(
     let addr = &hook as *const MenuHook as usize;
     let hooked = SetWindowSubclass(hwnd, Some(menu_message), addr, addr).as_bool();
     let _ = SetForegroundWindow(hwnd);
-    let cmd = TrackPopupMenuEx(
-        menu.0,
-        (TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
-        pt.x,
-        pt.y,
-        hwnd,
-        None,
-    )
-    .0 as usize;
+    let cmd = if let Some(id) = direct {
+        id
+    } else {
+        TrackPopupMenuEx(
+            popup,
+            (TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
+            pt.x,
+            pt.y,
+            hwnd,
+            None,
+        )
+        .0 as usize
+    };
     if hooked {
         let _ = RemoveWindowSubclass(hwnd, Some(menu_message), addr);
     }
@@ -617,6 +704,8 @@ pub async fn native_menu(
     dir: Option<String>,
     items: Vec<MenuItem>,
     custom: bool,
+    selected: Option<(String, String, bool)>,
+    list: Option<bool>,
 ) -> Response<String> {
     if paths.iter().any(|p| !allowed(p)) || dir.as_ref().is_some_and(|d| !allowed(d)) {
         return Err("無效位置".into());
@@ -625,10 +714,9 @@ pub async fn native_menu(
     let owner = window.clone();
     window
         .run_on_main_thread(move || {
-            let result = owner
-                .hwnd()
-                .map_err(error)
-                .and_then(|h| unsafe { show_menu(h, &paths, dir.as_deref(), &items, custom) });
+            let result = owner.hwnd().map_err(error).and_then(|h| unsafe {
+                show_menu(h, &paths, dir.as_deref(), &items, custom, selected, list)
+            });
             let _ = tx.send(result);
         })
         .map_err(error)?;
@@ -691,8 +779,17 @@ mod tests {
             ] {
                 let shell = context(HWND::default(), &paths, Some(&parent)).unwrap();
                 let m = OwnedMenu(CreatePopupMenu().unwrap());
-                let result = shell.QueryContextMenu(m.0, 0, 1, 0x5fff, CMF_CANRENAME);
+                let result = shell.QueryContextMenu(
+                    m.0,
+                    0,
+                    1,
+                    FIRST_APP as u32 - 1,
+                    CMF_NORMAL | CMF_CANRENAME,
+                );
                 assert!(result.is_ok());
+                let available = entries(m.0, &shell);
+                assert!(available.iter().all(|e| !e.label.is_empty()
+                    && (e.submenu || (1..FIRST_APP as u32).contains(&e.command))));
                 let verbs: Vec<_> = (0..GetMenuItemCount(Some(m.0)))
                     .filter_map(|n| {
                         let id = GetMenuItemID(m.0, n);
@@ -703,7 +800,6 @@ mod tests {
                         }
                     })
                     .collect();
-                println!("Native menu {paths:?} standard commands: {verbs:?}");
                 if !paths.is_empty() {
                     assert!(verbs.contains(&"copy"));
                 }

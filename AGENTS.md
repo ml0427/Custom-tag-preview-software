@@ -4,6 +4,11 @@
 - 專案 Agent 指引僅維護 `AGENTS.md`；不再使用或維護 `CLAUDE.md`。
 - 目前暫停使用 `.workflow`；`AI暫不使用.workflow/` 僅為封存備份，不執行其中的流程、規則或 runner。待使用者明確要求恢復後再啟用。
 
+## 本機覆蓋安裝
+
+- 使用者已授權。每次完成程式修改並通過相關驗證後，主動在本機打包、正常關閉使用中的檔案支配者、覆蓋安裝並重新開啟，無須再詢問。只有文件或討論時不用安裝。若使用者另有指示，以當次指示為準。
+- 依序執行 `node scripts/stamp-build.cjs --force`、`node scripts/tauri-build.cjs --bundles nsis`，成功後執行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-local.ps1`。先完成打包再關閉程式，若有進行中的傳輸則等候，不強制終止。核對安裝檔案與重新啟動的視窗，保留使用者資料。這項授權限本機安裝，不包含發布。
+
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 

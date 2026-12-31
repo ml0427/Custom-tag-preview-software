@@ -316,9 +316,11 @@ mod tests {
             if let Some(value) = mode {
                 lib.policy.set(&dir, Some(value))?;
             }
-            assert!(require_rules_for_item(&lib, &dir).is_err());
-            assert!(require_rules_for_item(&lib, &path).is_err());
-            assert!(sync_rename(&mut lib, id, "test.zip", name, &[capture()], Some(true)).is_err());
+            require_rules_for_item(&lib, &dir)?;
+            require_rules_for_item(&lib, &path)?;
+            assert!(
+                sync_rename(&mut lib, id, "test.zip", "stale", &[capture()], Some(true)).is_err()
+            );
             assert!(!dir.join(".ctp").exists());
         }
         lib.policy.set(&dir, Some(Mode::Full))?;

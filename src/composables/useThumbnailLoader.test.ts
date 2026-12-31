@@ -52,7 +52,6 @@ const dbItem = (path: string): Item => ({
   fileModifiedAt: 1_779_340_800,
   coverCachePath: null,
   fingerprint: null,
-  note: null,
   category: 'comic',
   existsOnDisk: true,
   missingSince: null,
@@ -80,12 +79,12 @@ describe('useThumbnailLoader', () => {
     expect(apiMock.getCoverBase64).not.toHaveBeenCalled();
   });
 
-  it('keeps explicitly chosen covers visible after switching to browse mode', async () => {
+  it('uses native thumbnails even for previously selected covers when disabled', async () => {
     const file = fileItem('C:/Library/book.zip');
     const items = new Map([[pathKey(file.path), { ...dbItem(file.path), managed: false, coverCachePath: 'page.png' }]]);
-    apiMock.ensureThumbCache.mockResolvedValueOnce('data:image/jpeg;base64,custom');
-    expect(await useThumbnailLoader().loadThumbUrl(file, items, 120)).toBe('data:image/jpeg;base64,custom');
-    expect(nativeImage).not.toHaveBeenCalled();
+    vi.mocked(nativeImage).mockResolvedValueOnce('native');
+    expect(await useThumbnailLoader().loadThumbUrl(file,items,120)).toBe('native');
+    expect(apiMock.ensureThumbCache).not.toHaveBeenCalled();
   });
 
   it('looks up DB items with normalized path keys for list and grid views', () => {

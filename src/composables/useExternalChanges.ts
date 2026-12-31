@@ -104,7 +104,7 @@ export function useExternalChanges(sourcePath: () => string | null) {
       if (files.some(file => pathKey(file.path) === pathKey(path))) throw new Error('項目已恢復，保留原紀錄');
       await api.removeMissing(path);
     }, '已移除紀錄',
-    '確定移除紀錄？\n' + path + '\n此項目的標籤關聯、備註與開啟次數會一併移除。若檔案已移動，請先到新位置檢查。',
+    '確定移除紀錄？\n' + path + '\n此項目的標籤關聯與開啟次數會一併移除。若檔案已移動，請先到新位置檢查。',
   );
 
   const acceptModification = (path: string) => perform(
@@ -114,7 +114,7 @@ export function useExternalChanges(sourcePath: () => string | null) {
   const confirmMove = (original: OriginalFile, path: string) => perform(
     () => api.confirmExternalMove(original.id, path), '已更新路徑並保留原紀錄',
     (original.verified ? '兩個檔案內容相同。' : '僅檔案大小相同，無法驗證內容。') +
-    '確定是同一個檔案並沿用原標籤與備註？\n原位置：' + original.path + '\n新位置：' + path,
+    '確定是同一個檔案並沿用原標籤？\n原位置：' + original.path + '\n新位置：' + path,
   );
 
   const recheck = () => {

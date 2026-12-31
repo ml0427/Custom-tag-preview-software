@@ -58,7 +58,6 @@ const item = (overrides: Partial<Item>): Item => ({
   fileModifiedAt: Math.floor(new Date(2026, 4, 21, 23, 0).getTime() / 1000),
   coverCachePath: null,
   fingerprint: null,
-  note: null,
   category: 'default',
   existsOnDisk: true,
   missingSince: null,
@@ -516,13 +515,13 @@ describe('useGalleryData', () => {
     expect(gallery.externalChangesReady.value).toBe(false);
   });
 
-  it('searches filesystem entries through database names, tags, and notes', async () => {
+  it('ignores retired notes when searching filesystem entries', async () => {
     apiMock.listDirFiles.mockResolvedValueOnce([file('placeholder.zip', 20, '2026-05-21 09:00')]);
     apiMock.getDirectoryItems
       .mockResolvedValueOnce(directory([item({
         path: 'C:/Library/placeholder.zip',
         name: 'archived-name',
-        note: 'needle in note',
+        ...{note: 'needle in note'},
         tags: [{ id: 8, name: 'topic-tag' }],
       })]));
 
@@ -536,7 +535,7 @@ describe('useGalleryData', () => {
 
     await gallery.loadAll();
 
-    expect(gallery.filteredFileItems.value.map(value => value.name)).toEqual(['placeholder.zip']);
+    expect(gallery.filteredFileItems.value.map(value => value.name)).toEqual([]);
   });
 
   it('ignores file extensions for plain terms but searches them when a dot is entered', async () => {
@@ -567,7 +566,7 @@ describe('useGalleryData', () => {
   it('sends tag search and ordering to the backend before pagination', async () => {
     apiMock.listDirFiles.mockResolvedValueOnce([]);
     apiMock.getItems.mockResolvedValueOnce({
-      ...page([item({ id: 3, name: 'unmatched-name', note: 'needle note', fileSize: 42 })]),
+      ...page([item({ id: 3, name: 'unmatched-name', ...{note: 'needle note'}, fileSize: 42 })]),
       totalPages: 3,
     });
 

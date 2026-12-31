@@ -9,12 +9,12 @@ describe('workspace navigation', () => {
     vi.stubGlobal('localStorage', { getItem: (key:string) => key === 'ctp:quick-access' ? JSON.stringify(['D:/Albums']) : null });
     const { default: SourcePanel } = await import('./SourcePanel.vue');
     const html = await renderToString(createSSRApp(SourcePanel, { selectedPath: 'D:/Albums', drives: ['C:/'] }));
-    for (const label of ['快速存取', 'Albums', '本機磁碟', 'C:/']) expect(html).toContain(label);
+    for (const label of ['我的最愛', 'Albums', '本機磁碟', 'C:/']) expect(html).toContain(label);
     for (const label of ['首頁', '新增目錄', '開啟資料夾', '重建標籤索引', '設定目前資料夾規則']) expect(html).not.toContain(label);
     expect(html).not.toContain('<footer');
     expect(html).not.toContain('匯入');
     expect(html).toContain('取消釘選');
-    expect(html.indexOf('資料夾管理')).toBeGreaterThan(html.indexOf('</nav>'));
+    expect(html.indexOf('啟用功能管理')).toBeGreaterThan(html.indexOf('</nav>'));
     expect(html).toContain('aria-haspopup="dialog"');
     expect(html).toContain('D:/Albums');
   });
@@ -34,7 +34,7 @@ describe('workspace navigation', () => {
     const { default: SourcePanel } = await import('./SourcePanel.vue');
     const html = await renderToString(createSSRApp(SourcePanel, { selectedPath: null, drives: [], driveError: '無法讀取磁碟' }));
     expect(html).toContain('無法讀取磁碟');
-    expect(html).toContain('設定清單');
+    expect(html).toContain('啟用功能管理');
     expect(html).not.toContain('type="text"');
     expect(html).not.toContain('開啟資料夾');
   });

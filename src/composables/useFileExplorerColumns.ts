@@ -1,8 +1,8 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import type { View } from '../utils/explorer';
 
-export function useFileExplorerColumns(view: () => View) {
-  const visibleCols = computed(() => new Set(view().columns));
+export function useFileExplorerColumns(view: () => View, showTags = () => true) {
+  const visibleCols = computed(() => new Set(view().columns.filter(k=>k!=='tags'||showTags())));
   const colPickerOpen = ref(false);
   const colPickerRef = ref<HTMLElement | null>(null);
 
@@ -15,10 +15,21 @@ export function useFileExplorerColumns(view: () => View) {
   const resize = (event: PointerEvent, column: string) => {
     const handle = event.currentTarget as HTMLElement;
     const start = event.clientX;
-    const width = handle.parentElement!.offsetWidth;
+    const cell = handle.parentElement as HTMLTableCellElement;
+    const startWidth = cell.getBoundingClientRect().width;
+    // Freeze the rendered widths before changing a percentage or automatic column.
+    const measured: Record<string, number> = {};
+    for (const header of Array.from((cell.parentElement as HTMLTableRowElement).cells)) {
+      const key = header.dataset.column;
+      const pixels = header.getBoundingClientRect().width;
+      if (key && pixels) measured[key] = pixels;
+    }
+    const minimum = column === 'thumb' ? 32 : column === 'name' ? 80 : 50;
     handle.setPointerCapture(event.pointerId);
     handle.onpointermove = e => {
-      view().widths[column] = Math.min(900,Math.max(50,width + e.clientX - start));
+      if (e.pointerId !== event.pointerId) return;
+      const pixels = Math.max(minimum, startWidth + e.clientX - start);
+      view().widths = { ...view().widths, ...measured, [column]: pixels };
     };
     handle.onlostpointercapture = () => { handle.onpointermove = null };
   };
